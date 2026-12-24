@@ -8,7 +8,7 @@ There is no PCIe.
 
 This repository is **self-contained**: all reusable IP building blocks and
 their RTL generators are vendored under `ip/` (originally from the SiliconAIO
-asset library; see `ip/README.md` and `LICENSE`), and the XLS-generated DMA
+asset library; see `ip/README.md` and `NOTICE`), and the XLS-generated DMA
 mover cores are checked in under `rtl/xls/`. Neither SiliconAIO nor XLS is
 needed to build or simulate the design.
 

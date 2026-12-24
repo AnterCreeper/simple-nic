@@ -19,22 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Scope and third-party licenses:
-
-- Hardware RTL, generators, scripts and documentation in this repository are
-  released under the MIT license above, except where a subdirectory carries
-  its own license notice.
-- Vendored IP building blocks under `ip/` originate from the SiliconAIO asset
-  library (MIT, Copyright (c) 2026 SiliconAIO contributors); see
-  `LICENSES/MIT-SiliconAIO.txt` and `ip/README.md` for per-component provenance.
-- `eth-macphy10` includes RTL vendored from verilog-ethernet (MIT, Copyright
-  (c) 2014-2018 Alex Forencich); see `ip/eth-macphy10/LICENSE.upstream` and
-  `LICENSES/MIT-verilog-ethernet.txt`.
-- `stream-async-fifo` is MIT licensed (Copyright (c) 2014-2023 Alex Forencich);
-  see `LICENSES/MIT-stream-async-fifo.txt`.
-- The Linux kernel driver in `driver/` is licensed under the GNU General
-  Public License v2 (`MODULE_LICENSE("GPL")` in `driver/nkl_nic.c`), as
-  required for Linux kernel modules using GPL-only symbols.
