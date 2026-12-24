@@ -1,0 +1,2 @@
+localparam PATCH_W = HDR_REP_WIDTH + HDR_REP_BYTES + HDR_OFF_WIDTH;
+localparam SEAL_W = 2*SLOT_WIDTH + LEN_WIDTH + 1 + PATCH_W;

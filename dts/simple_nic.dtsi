@@ -1,0 +1,63 @@
+// Device-tree overlay for the simple-nic PL shell on KR260 Ubuntu.
+// Fragment 0 loads the bitstream through the zynqmp FPGA manager
+// (FCLK0/PL0 comes up with the PL, like the stock k26-starter-kits
+// flat shell, so no clock provider node is needed); fragment 1 binds
+// the NIC pipeline (HPM0_FPD @ 0xA0000000) to the nkl-nic
+// netdev driver.
+// PL resets 0x74-0x77 mirror the stock k26-starter-kits dtbo.
+//
+// NOTE: the earlier generic-uio node (uio4) is replaced by the NIC
+// node — the userspace board test (nic_loopback.py) needs the uio
+// variant of this overlay. The NIC node keeps uio compatibility off the
+// table on purpose: two drivers on one register window cannot coexist.
+//
+// NOT dma-coherent: the PL DMA master sits on S_AXI_HP0_FPD (CCI-400 snoop control is secure-world only on
+// ZynqMP and is off in this firmware — coherent allocs must fall back
+// to non-cacheable so the PL sees descriptor writes without CPU-side
+// maintenance (verified: with dma-coherent the SQ engine read
+// all-zero descriptors from DRAM while the lines sat dirty in APU
+// cache).
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    fragment@0 {
+        target = <&fpga_full>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+            firmware-name = "simple_nic.bit.bin";
+            resets = <&zynqmp_reset 0x74>, <&zynqmp_reset 0x75>,
+                     <&zynqmp_reset 0x76>, <&zynqmp_reset 0x77>;
+        };
+    };
+
+    fragment@1 {
+        target = <&amba>;
+        __overlay__ {
+            #address-cells = <2>;
+            #size-cells = <2>;
+
+            nickel_nic: nickel-nic@a0000000 {
+                compatible = "nickel,nkl-nic";
+                // 64K covers the clk-domain axil_regmap (0x0000..0xC050)
+                // and macphy10_top via axil_cdc (0xE000..0xE2FF).
+                reg = <0x0 0xa0000000 0x0 0x10000>;
+                // pl_ps_irq0[c] = GIC SPI ID 121+c (UG1085); DT SPI =
+                // ID-32. qirq = {rx_qp[3:0], tx_qp[3:0]}: tx0-3 = SPI
+                // 121-124, rx0-3 = SPI 125-128. Level-high: the QIRQ
+                // pending bit is a level set on a CQ completion for the
+                // queue and W1C-acked by the driver before draining.
+                interrupt-parent = <&gic>;
+                interrupts = <0x0 0x59 0x4>, <0x0 0x5a 0x4>,
+                             <0x0 0x5b 0x4>, <0x0 0x5c 0x4>,
+                             <0x0 0x5d 0x4>, <0x0 0x5e 0x4>,
+                             <0x0 0x5f 0x4>, <0x0 0x60 0x4>;
+                interrupt-names = "tx0", "tx1", "tx2", "tx3",
+                                  "rx0", "rx1", "rx2", "rx3";
+                local-mac-address = [02 4e 4b 4c 00 01];
+            };
+        };
+    };
+};

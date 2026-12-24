@@ -1,0 +1,233 @@
+{
+  "ip": {
+    "axi-dma-engine": {
+      "files": {
+        "rtl/axi_dma_cpl.v": "b793453756f57e9ac4917b5509ff9607a628783008ee381f66d3bec90b6f6c0f",
+        "rtl/axi_dma_engine.v": "0d80a019c76c035022216fed7576897cf1031c256715f8ad5fb0d210947fb804",
+        "rtl/axi_dma_id_fifo.v": "6311347335ae6c4932f0855712220ffda4cf2aa619a1a39080271be294485495",
+        "rtl/axi_dma_rd_enc.v": "9b5035b1b21122e60e25430348e91c273be44991001c32b1b9a342948d5e965c",
+        "rtl/axi_dma_wr_framer.v": "4c461721a03085392842450a757284f8c6a5bf985393398e9d787e5066c352b2"
+      },
+      "upstream_asset": "assets/axi-dma-engine",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "axil-regmap": {
+      "files": {
+        "rtl/axil_regmap.v": "a4e6e62cbc7a896e3426c8e6785cb2aea959b9d5841cf8bfdd0272fa8002c7a7"
+      },
+      "upstream_asset": "assets/axil-regmap",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "dma-core": {
+      "files": {
+        "generate_ram.py": "9eacb7300afcc9e2434161c5f7f5a8270daba8613624647b9ca68b3bbe4e5136",
+        "generate_tag_ram.py": "ef093eeaf2871cf7d9a47f8f313795c1e2938dd9237c928f54a1731ab0a8fa94",
+        "rtl/dma_core.v": "97bc4b011eda08b2b53a3587c8089f92848ae8cd8967acd2e63125f095cbe483",
+        "rtl/dma_obuf_fifo.v": "3717ff48530dd5aced86c7f536f39676cd56daf936f8634c0a8ac465cd9cbe9b",
+        "rtl/dma_rd_core.v": "951de93ba1ab5b9776690bef476307537a60b35dc3b128dd33ee011efed0e419",
+        "rtl/dma_rsp_plane.v": "d400e3b49919199d27375de46aafb8ac6a25796f3345b37904432d98869369a7",
+        "rtl/dma_wr_core.v": "e2cbc03f4333b22e41896c5505f932b844c2e3eefd5e4623f87f2312397e9232",
+        "templates/dma_rsp_ram_l1.sv.tpl": "2c8089db787b7f5f5cb83e5b3d06dfbc0599c30f643d6987f20bfb1a4dd0b21e",
+        "templates/dma_rsp_ram_l2.sv.tpl": "40d5116de3a388147f240417ef87bb88d49910df58fcf6bc2f14556d7ee0270c",
+        "templates/dma_tag_ram.sv.tpl": "c357970467f83af639fba2c1b740ca650a2f4ebad41db54003f3cbaf21dd42d1"
+      },
+      "upstream_asset": "assets/dma-core",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "eth-ebuf": {
+      "files": {
+        "generate.py": "d9ec265f77ccf455e462d22073c4dfcc891660f6c5d562115c2bddd9c3aa4a96",
+        "packet_buffer_adapter_schema.py": "af3f1d9436f1ca61c8da4eb08d56ec1f1f50cc36703e6ada374ae67124c641fd",
+        "templates/eth_egress_buffer.sv.tpl": "6d6ca78664ffd8ae549d6c508bb1d3b392978d6cd510d30a8c6e7527026d54c3",
+        "templates/tx_hdr_replace.sv.tpl": "7d967bc6373a5ed6d4752d950c900947835454b5622e9c3e0014114ae0910665",
+        "templates/tx_hdr_replace_params.sv.tpl": "a6449c0558edcf423d1220ed83b14dda5132286f290d3d4803d45ce6b054837c",
+        "templates/tx_hdr_replace_seal.sv.tpl": "2afb09000f9488c7d32338a36b32f5770933c7733c9b23f1afd355d4d5d88f0a",
+        "templates/tx_hdr_replace_table.sv.tpl": "e13158bcd82b1eb913ead6ce48cb92e3f9f9ec964247dd1f73d51bde1c96844c",
+        "templates/tx_hdr_replace_table_lane.sv.tpl": "8d3399f479653d1fe299e4228dd94a39d75f6c4d0ab6b1fa9378dec2ace71a8b",
+        "templates/tx_hdr_replace_table_ports.sv.tpl": "0ccf5a9f4ff708bf46403c48056a1ce128050d40b9202318c2c3bf5e9c125bab",
+        "templates/tx_sink_direct.sv.tpl": "02f7b423249b3a224c8621ffdb8c7ea0a14e6c43ef5f7a1badde8a24f20098c0",
+        "templates/tx_sink_gearbox.sv.tpl": "c80cb816d4779b978b5c10ed5e69fe537623630825a73fe37f2b43b955836565",
+        "templates/tx_src_cdc.sv.tpl": "150f4f4c391bfc199a861e5be230800ceda5b2f7b72d29601b27484fe29085e4",
+        "templates/tx_src_direct.sv.tpl": "6e4e76ee6b3f069fea9550ca4e4c0c1b4ea1dbeed4637cb03306c9e8ef377175"
+      },
+      "upstream_asset": "assets/eth-ebuf",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "eth-ibuf": {
+      "files": {
+        "generate.py": "cc32b85862263382b89beb75c2eead187810de69b45d453db4db9846aa3c45be",
+        "packet_buffer_adapter_schema.py": "af3f1d9436f1ca61c8da4eb08d56ec1f1f50cc36703e6ada374ae67124c641fd",
+        "templates/eth_ingress_buffer.sv.tpl": "abe45a8a954810791b017b1eb9dff80c33e5811029f8a1529995e93db5af0a72",
+        "templates/rx_hdr_extract.sv.tpl": "04027f5b7771612f4bb4a445cfa7e11444ecc296dc05e05bf0e046eea73bba84",
+        "templates/rx_mac_sync.sv.tpl": "e405c9946334a2fc178940b36a8ac4bf3001c4bdc8e293b3991bfc53f23c1e9d",
+        "templates/rx_sink_cdc.sv.tpl": "6952d6349a631cef5d5d6448b286e2e7eeda907d69995c4c18e7f9152bbbd129",
+        "templates/rx_sink_direct.sv.tpl": "83789bbc091c312477804fceed8a4845f40bc5150efcd3a5a61ea34ff2a5385f",
+        "templates/rx_src_direct.sv.tpl": "922e40cbff86fa3cda674602cc561dc134623645ad2236508de3d24e01068a4e",
+        "templates/rx_src_gearbox.sv.tpl": "22d31790e6ad5aa08fafcc4a25ba689e00dcbe02e0fcd0008f102a11e58fe6d4"
+      },
+      "upstream_asset": "assets/eth-ibuf",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "eth-if10": {
+      "files": {
+        "rtl/macphy10_rx_cdc.sv": "b35eb3a8f51acc1236394ebc4e4c47de1ea76a378fd8693490d51d72fec7dded",
+        "rtl/macphy10_top.sv": "f6a2e874ed2d04ef254699a555602a95594029a7620feed3214de6103d4f77c4"
+      },
+      "upstream_asset": "assets/eth-if10",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": [
+        "assets/eth-if10/Makefile",
+        "assets/eth-if10/README.md",
+        "assets/eth-if10/asset.yaml",
+        "assets/eth-if10/docs/macphy10.md",
+        "assets/eth-if10/rtl/macphy10_rx_cdc.sv",
+        "assets/eth-if10/rtl/macphy10_top.sv",
+        "assets/eth-if10/tb/tb_macphy10_stub.sv",
+        "assets/eth-if10/tests/"
+      ]
+    },
+    "eth-macphy10": {
+      "files": {
+        "LICENSE.upstream": "00bc85cdab48dd94c8e1f598802286e178cde8699da5101bd4ba12fcebde7da8",
+        "rtl/axis_baser_rx_64.v": "50ab52a1be6dfa62bfeae6decc443a065871d1117f4f69d21bb14f176f8e6873",
+        "rtl/axis_baser_tx_64.v": "3ae6fbdecc2c9d2b4859e7774bd5f72c3b0e8b46ea7ee2db5eebe6fcaa062f9f",
+        "rtl/axis_xgmii_rx_64.v": "99d2b9578a440f03232030ae3da72eeb26b1cc8321d8eb24aa34b98fc46b8ccb",
+        "rtl/axis_xgmii_tx_64.v": "289ff45586faa235904e1105b02a52c04d9024df281da40373566332a63f9506",
+        "rtl/eth_mac_10g.v": "bcc21bf95ef53be1f5c363d1e03368c1b99bfe520273a5c576f7024cd13ac310",
+        "rtl/eth_mac_phy_10g.v": "aec69dea924f19f0279dfed1070ca0bd092d424e5a7d6983a60c41ce9d5f638e",
+        "rtl/eth_mac_phy_10g_rx.v": "be594605bdb2ecc67de0eaa1fabb38f8f81125e66cfff56626085d33acf0ad39",
+        "rtl/eth_mac_phy_10g_tx.v": "60dd2d7bea5389ff89957940250c15752ebc0825f3434b7fbe4f9ad0ff60ba15",
+        "rtl/eth_phy_10g.v": "a4a21cb79f9f6ff8f8225a298e02527d7fa8e05b841f52ed2f9451b0833ebf7e",
+        "rtl/eth_phy_10g_rx.v": "5d1517b89a38806d770b29140e5bda1939c4262e7640c423664d6dcbd8a1656a",
+        "rtl/eth_phy_10g_rx_ber_mon.v": "ced2d87674ba5f2338125cb0e98895639fc3ad6070d6663606aec4a16d6c11ce",
+        "rtl/eth_phy_10g_rx_frame_sync.v": "6bdf55011c55cd96c10aa462e8dbb6c77a1aa8ddef602cb8bc551e2f2b9491e5",
+        "rtl/eth_phy_10g_rx_if.v": "e353542771ce7a92f41c3d06c0e30982b4430a5eca7be4cb40c1d0701640a704",
+        "rtl/eth_phy_10g_rx_watchdog.v": "d7ca2d1ee86841094b291764ccf2d0c832b36ff61a188935c3a9b0723ae93d5e",
+        "rtl/eth_phy_10g_tx.v": "3ccc7a6dd0c23bd94ca9ab8f603408e823cc000f4429013deeb9b9714c0f7769",
+        "rtl/eth_phy_10g_tx_if.v": "eb7b22ac57abbc4ee887ac945ac66507aeda06417c7dd188cd8e7a5e713f3ac4",
+        "rtl/lfsr.v": "5502c8203b0dfc7246c1a2de93e60c199ded3c1d7840b106350d714f72a9a079",
+        "rtl/mac10.v": "87dc8dfe6f3c53e03bd428d2d0a806b4c88c244f90785bcf5441d99e9b753710",
+        "rtl/mac10_regs.v": "4e7bfc7ef125e1449770dca45edafa022e444107ca1ddc6377a2ef4426ab5225",
+        "rtl/mac_ctrl_rx.v": "b5c0eda334c078518adb5fb7db324ae966ebddba0031bc91cedd32b831137fb1",
+        "rtl/mac_ctrl_tx.v": "48202a9a8f4b4e9688a4a0eac9dfe7492825be9f1f54a77590008db851b391c1",
+        "rtl/mac_pause_ctrl_rx.v": "4b8d5d985fe5e7d3ec28f0c70a8c212fb7b3df6548cbf4dcaac2473a23b24a57",
+        "rtl/mac_pause_ctrl_tx.v": "c5de52ceae4cf7c048262132191b1e4c366deca15d931e4703f6a05eff789c5a",
+        "rtl/phy10.v": "9ec24ee6adcf21e512586edb64a1c26ee74da55c0af362eb1a29eb8cce1b312f",
+        "rtl/phy10_regs.v": "4ab78de0c0fceaeb78fb5e136cb329845808358b98df35085586337f75e7770c",
+        "rtl/pma/pma10_us_gt.v": "0271beb560eded9e87c2cfd31ccfb416440f9952f0761a073eceb2e0d2d57629",
+        "rtl/pma/us_gth/gt_10ge.tcl": "b029a5012516de3649def6bfa1dfc4a0cb5ac96f29ff2a7c9c906814b1ccacc9",
+        "rtl/xgmii_baser_dec_64.v": "f65a860e7d38e6ca77a90dcb98718a6ee50d5ebfe55b262320c6d9f78e481eb6",
+        "rtl/xgmii_baser_enc_64.v": "588a0871d72fe7350636e404fb3345c8659d94ee79b97abbd9feb81e447b7696",
+        "sim/pma10_us_gt_stub.v": "a84c9fe40f42430c458d8535ce8c0b307f6a9858f41eb50ab969b30a8dba06d6"
+      },
+      "upstream_asset": "assets/eth-macphy10",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": [
+        "assets/eth-macphy10/README.md",
+        "assets/eth-macphy10/rtl/eth_phy_10g.v",
+        "assets/eth-macphy10/rtl/eth_phy_10g_rx.v",
+        "assets/eth-macphy10/rtl/eth_phy_10g_rx_ber_mon.v",
+        "assets/eth-macphy10/rtl/eth_phy_10g_rx_if.v",
+        "assets/eth-macphy10/rtl/mac10_regs.v",
+        "assets/eth-macphy10/rtl/phy10.v",
+        "assets/eth-macphy10/rtl/phy10_regs.v",
+        "assets/eth-macphy10/sim/phy10_stub.v",
+        "assets/eth-macphy10/tests/bench.py",
+        "assets/eth-macphy10/tests/models/mac10_regs_harness.sv",
+        "assets/eth-macphy10/tests/models/phy10_regs_harness.sv",
+        "assets/eth-macphy10/tests/test_protocol.py"
+      ]
+    },
+    "i2c-host": {
+      "files": {
+        "rtl/i2c_host.v": "424a0ca70a5f24cfc52feeedd7750d4a9f9e3597051a02af6387af6440516187"
+      },
+      "upstream_asset": "assets/i2c-host",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "pcie-cq-engine": {
+      "files": {
+        "rtl/pcie_cq_engine.v": "42b118bac5c4a31e4871fa856f03bc767a74b30558f686205c090cebfc796314"
+      },
+      "upstream_asset": "assets/pcie-cq-engine",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "pcie-sq-engine": {
+      "files": {
+        "rtl/pcie_sq_engine.v": "a7c27cb55330fb247a2565889dcdc72f4f855d465d4db984e50f69fd99e1da6f"
+      },
+      "upstream_asset": "assets/pcie-sq-engine",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "stream-async-fifo": {
+      "files": {
+        "async_fifo_adapter_schema.py": "c8e7b29b809d0836386764a50f23ca4b2f9d2164007b9462dd963364f2f2b5ab",
+        "generate.py": "c3f68dfcccebce9b3faa5d98be952274a65ea1fc7f2a80af87ee72eb414bb7bf",
+        "templates/ff_store.sv.tpl": "1e5e27422e5effbc8e4921d998e0ad60367e93b4347be6256bec7553f049304c",
+        "templates/stream_async_fifo.sv.tpl": "05ba5b9e764164329ed24c4d00143602d8b97fd328c4fb16bb881781b37613e7"
+      },
+      "upstream_asset": "assets/stream-async-fifo",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    },
+    "stream-sync-fifo": {
+      "files": {
+        "generate.py": "6306da20e08d4f43df06d6a590a2d126b6bd7c84c103f5c0b2ffb072caa0aea9",
+        "sync_fifo_adapter_schema.py": "a99eebb2d7d779eeab546306c9feb59afbd5ae7d6dd1f7b223b7c71772a4f87f",
+        "templates/stream_sync_shift_fifo.sv.tpl": "ff281f8e671cad80c350aedc9639750405819e4534a348acbcea5bfaa32a386a",
+        "templates/stream_sync_sram_fifo.sv.tpl": "83ec997120bb6472c755fa33342b3e887ec477536cf52a42a80bff1d471377a5"
+      },
+      "upstream_asset": "assets/stream-sync-fifo",
+      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
+      "upstream_dirty": []
+    }
+  },
+  "project": {
+    "files": {
+      "adapters/behav-1r1w.yaml": "e4d51f71f5b44fe37d87e535bee4ca2234a0cdeb0158adf3d1232711d85c8292",
+      "constraints/kr260_sfp10g.xdc": "dd21905d7ab43e99b768d0ec6a3910a3d4e199a80b6f44abe6c87e1a30332270",
+      "doc/ethtool.md": "6a66cd6ca02e52c1d2888757e20edad87b9fe395d84773f1c7ffc0fbc4ebacdc",
+      "driver/Makefile": "4e2c166d4127acedfbf0c82d1dcc966b8168d16eb149161c50872f893880b5ef",
+      "driver/nkl_nic.c": "501ac226365e48e55826c5de29e2204d93f77236cd8b79f850efc886b2f5c259",
+      "model/nic_loopback.py": "9c6c8bc886832862e67aea75a0b26f823a61bc69beed3c022f8b27600f4f88d2",
+      "model/nic_pkt_loop.py": "43d7eedc7e5cd4c1158097c43cdb3baee530aba915a4fe55e4b819a91b9e32fb",
+      "model/sfp_read.py": "558da8c8bb46c992453a9c3963d65c8d0a0df558dabb96952ead83a20537b217",
+      "rtl/axil_cdc.v": "3ee30b7a157461271e0620dcc7bba0d903ddbe434d537ebe329bf99ecd4d318c",
+      "rtl/nic_rx_mover_core.x": "f6411ca499e25212e54279a99003a457b8300cc19295af4350e9bbfe9857824e",
+      "rtl/nic_rx_mover_wb.v": "1df758788116bebf5eae858685d234756370c919b4fccf13d1ac2d0c08334aa8",
+      "rtl/nic_tx_mover_core.x": "02fa853659b724a2789b5bca4aa9cb12cf13952323cfc2d3e8fe8ac2d9994e97",
+      "rtl/nic_tx_mover_wb.v": "cf408c68c630ee2b0dd226c127f4f5982aa354597efdb7713e5d6483e8f807ca",
+      "rtl/nkl_nic_mem_models.sv": "0bd5e6f7f0616193f9665085025c14095797019aaa05e9c21da9354297a386f9",
+      "rtl/nkl_queue_pair.v": "f4edcb0b3538d7d18dd0c79a5a8f172c1f2e13233898f41a76ef6c58cc1eaa2c",
+      "rtl/simple_nic_top.v": "701d9a27435194a2cc9841f6cffa004e814da287a5eff038d3faf3fcaabe60db",
+      "rtl/tb_macro_1r1w.sv": "229b7f0d1499b6210b579461060510fb1d63e3aad4542d9ba3afa0178777c870",
+      "rtl/tb_ram_1r1w.sv": "24178c5136a1d64c7ce9d404dde6376977f0a5093c639d55173a93bd7a79276c",
+      "sim/run_smoke.py": "0d85d676caf062ef3c30ff037177e1ab45c8d3a8a7416015ce24aab7565c1614",
+      "syn/vivado/build_kria_bitstream.tcl": "b953812b02e572a418a6af103a87d398d4c0045b3b2dc5704c60030017655d1b",
+      "syn/vivado/simple_nic_kr260_top.v": "74ceb892ae87609d99b8762f98b089297d537221a1c9902ae93a772bbb8cad31",
+      "tb/gather_cases.py": "44bf0560f5d5eb69e2e372f43745d8781f4b8f1467ff39d55fa3fea46821d6e8",
+      "tb/offload_cases.py": "30b6c9f29afc2f8a6b5772e483c0797456e8dddcb1dcf70220ee0173c4629c18",
+      "tb/rss_cases.py": "9f9e9f3afd0b4a2574b96b4fc0212995e2b9bd0e64ee615a28b532db28ef6e32",
+      "tb/simple_nic_top_tb.sv": "4b9201edf1cd5dd34dc5ec55c497829bff05b04581865563ed3c4d3f77adca58",
+      "tb/test_nic_loopback.py": "67064b567735a7885a047b347cc94b279ea1ee96df2f785ca3510a5ecd8b366c",
+      "tb/test_nic_offload.py": "90fe5447943714533761cf2432d17b550750871bf968ff1d3078bb3e9278f313",
+      "tb/test_nic_rss.py": "9446a3cbaed3739054e4f890edaf4e636bcd306e09851610639d0524c23a3357",
+      "tb/test_top_smoke.py": "1f31022ed7fa023d082dac88c4839c10cfbef6c54ef1a3f4a4ebea628ca15d4b"
+    },
+    "note": "Makefile, README.md and LICENSE* are intentionally NOT synced from upstream; review them manually when upstream changes.",
+    "upstream_commit": "58b80fdb0c890d922764d57af1aaf085d3cd89e5",
+    "upstream_dirty": [
+      "main/simple-kria/syn/vivado/build_kria_bitstream.tcl"
+    ],
+    "upstream_path": "main/simple-kria"
+  },
+  "schema_version": 1
+}

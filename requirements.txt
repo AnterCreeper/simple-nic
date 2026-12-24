@@ -1,0 +1,5 @@
+# Python dependencies for `make stage` (RTL generators) and `make sim`.
+pydantic>=2.0
+PyYAML>=6.0
+cocotb>=2.0
+cocotbext-axi>=0.1.28

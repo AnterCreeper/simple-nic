@@ -1,0 +1,10 @@
+schema_version: 2
+topology: 1r1w
+macro_name_parameter: instname
+same_address_read_write: forbidden
+qualification_source: behavioral block-RAM model (rtl/nkl_nic_mem_models.sv + rtl/tb_macro_1r1w.sv)
+template: |
+  @MACRO@ macro (
+      .QA(macro_rdata), .AA(read_addr), .CLKA(clk), .CENA(read_enable_n),
+      .AB(write_addr), .DB(in_data), .CLKB(clk), .CENB(write_enable_n)
+  );

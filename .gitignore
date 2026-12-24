@@ -1,0 +1,15 @@
+build/
+tb/results.xml
+sim/results.xml
+results.xml
+__pycache__/
+*.pyc
+.pytest_cache/
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+Module.symvers
+modules.order
+.venv/
