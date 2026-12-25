@@ -79,7 +79,9 @@ module eth_phy_10g_rx_if #
     /*
      * Configuration
      */
-    input  wire                  cfg_rx_prbs31_enable
+    input  wire                  cfg_rx_prbs31_enable,
+    input  wire                  cfg_rx_tp_enable,
+    input  wire                  cfg_tp_data_sel
 );
 
 // bus width assertions
@@ -154,11 +156,31 @@ wire [30:0] prbs31_state;
 wire [DATA_WIDTH+HDR_WIDTH-1:0] prbs31_data;
 reg [DATA_WIDTH+HDR_WIDTH-1:0] prbs31_data_reg = 0;
 
+localparam [1:0]
+    SYNC_CTRL = 2'b01;
+
+localparam [DATA_WIDTH-1:0]
+    PR_DATA_LF = 64'h0100_0000_0100_0055;
+
 reg [6:0] rx_error_count_reg = 0;
 reg [5:0] rx_error_count_1_reg = 0;
 reg [5:0] rx_error_count_2_reg = 0;
 reg [5:0] rx_error_count_1_temp = 0;
 reg [5:0] rx_error_count_2_temp = 0;
+
+// IEEE 45.2.3.19 RX priority: 3.42.2 (pseudo-random) > 3.42.5 (PRBS31) > normal.
+wire prbs31_rx_active = !cfg_rx_tp_enable && PRBS31_ENABLE && cfg_rx_prbs31_enable;
+wire rx_test_mode     = cfg_rx_tp_enable || prbs31_rx_active;
+
+// IEEE 49.2.12 pseudo-random RX checker: 128-block windows suppressing the first mismatch.
+wire pr_active = cfg_rx_tp_enable && rx_block_lock;
+wire [DATA_WIDTH-1:0] pr_exp_data = cfg_tp_data_sel ? {DATA_WIDTH{1'b0}} : PR_DATA_LF;
+wire pr_mismatch = (serdes_rx_hdr_int != SYNC_CTRL) ||
+                   ((descrambled_rx_data != pr_exp_data) && (descrambled_rx_data != ~pr_exp_data));
+
+reg [6:0] pr_win_cnt_reg = 7'd0;
+reg       pr_win_seen_err_reg = 1'b0;
+wire      pr_block_err = pr_active && pr_mismatch && pr_win_seen_err_reg;
 
 lfsr #(
     .LFSR_WIDTH(58),
@@ -211,20 +233,45 @@ always @(posedge clk) begin
 
     encoded_rx_data_reg <= SCRAMBLER_DISABLE ? serdes_rx_data_int : descrambled_rx_data;
     encoded_rx_hdr_reg <= serdes_rx_hdr_int;
+end
 
-    if (PRBS31_ENABLE) begin
-        if (cfg_rx_prbs31_enable) begin
-            prbs31_state_reg <= prbs31_state;
-            prbs31_data_reg <= prbs31_data;
-        end else begin
-            prbs31_data_reg <= 0;
+always @(posedge clk) begin
+    if (rst || !pr_active) begin
+        pr_win_cnt_reg      <= 7'd0;
+        pr_win_seen_err_reg <= 1'b0;
+    end else if (pr_win_cnt_reg == 7'd127) begin
+        pr_win_cnt_reg      <= 7'd0;
+        pr_win_seen_err_reg <= 1'b0;
+    end else begin
+        pr_win_cnt_reg <= pr_win_cnt_reg + 7'd1;
+        if (pr_mismatch) begin
+            pr_win_seen_err_reg <= 1'b1;
         end
+    end
+end
 
+always @(posedge clk) begin
+    if (rst || !prbs31_rx_active) begin
+        prbs31_data_reg      <= {DATA_WIDTH+HDR_WIDTH{1'b0}};
+        rx_error_count_1_reg <= 6'd0;
+        rx_error_count_2_reg <= 6'd0;
+    end else begin
+        prbs31_state_reg     <= prbs31_state;
+        prbs31_data_reg      <= prbs31_data;
         rx_error_count_1_reg <= rx_error_count_1_temp;
         rx_error_count_2_reg <= rx_error_count_2_temp;
+    end
+end
+
+always @(posedge clk) begin
+    if (rst) begin
+        rx_error_count_reg <= 7'd0;
+    end else if (cfg_rx_tp_enable) begin
+        rx_error_count_reg <= {6'd0, pr_block_err};
+    end else if (prbs31_rx_active) begin
         rx_error_count_reg <= rx_error_count_1_reg + rx_error_count_2_reg;
     end else begin
-        rx_error_count_reg <= 0;
+        rx_error_count_reg <= 7'd0;
     end
 end
 
@@ -235,8 +282,10 @@ assign rx_error_count = rx_error_count_reg;
 
 wire serdes_rx_bitslip_int;
 wire serdes_rx_reset_req_int;
-assign serdes_rx_bitslip = serdes_rx_bitslip_int && !(PRBS31_ENABLE && cfg_rx_prbs31_enable);
-assign serdes_rx_reset_req = serdes_rx_reset_req_int && !(PRBS31_ENABLE && cfg_rx_prbs31_enable);
+// Pseudo-random RX mode uses block lock normally; PRBS31 suppresses bitslip.
+// Both RX test-pattern modes suppress watchdog reset requests and disable hi_ber.
+assign serdes_rx_bitslip = serdes_rx_bitslip_int && !prbs31_rx_active;
+assign serdes_rx_reset_req = serdes_rx_reset_req_int && !rx_test_mode;
 
 eth_phy_10g_rx_frame_sync #(
     .HDR_WIDTH(HDR_WIDTH),
@@ -257,7 +306,7 @@ eth_phy_10g_rx_ber_mon #(
 )
 eth_phy_10g_rx_ber_mon_inst (
     .clk(clk),
-    .rst(rst),
+    .rst(rst || rx_test_mode),
     .serdes_rx_hdr(serdes_rx_hdr_int),
     .rx_high_ber(rx_high_ber),
     .rx_ber_count(rx_ber_count),

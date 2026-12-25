@@ -139,7 +139,8 @@ async def run_suite(dut):
         raise AssertionError("%s: shadow %d never reached %d" % (
             label, int.from_bytes(ram.read(addr, 4), "little"), target))
 
-    async def send(frame, csum=None, gather=False, meta=None, label="frame"):
+    async def send(frame, csum=None, gather=False, segs=None, meta=None,
+                   label="frame"):
         nonlocal tx_idx, rx_idx
         start, off = csum if csum is not None else (None, 0)
         expected = bytearray(frame)
@@ -153,7 +154,22 @@ async def run_suite(dut):
         ram.write(rxb, b"\xaa" * (len(expected) + 32))
         ram.write(SQ1_RING + rx_idx * 16, rx_descr(rxb, 0x5000 + rx_idx))
         first_tx = tx_idx
-        if gather:
+        if segs is not None:
+            max_end = max(s_off + s_len for s_off, s_len in segs)
+            poison_len = min(0x4000, ((max_end + 0x100) + 0xFF) & ~0xFF)
+            ram.write(txb, b"\xcc" * poison_len)
+            pos = 0
+            for s_idx, (s_off, s_len) in enumerate(segs):
+                ram.write(txb + s_off, frame[pos:pos + s_len])
+                pos += s_len
+                more = (s_idx + 1 < len(segs))
+                ram.write(SQ0_RING + tx_idx * 16,
+                          tx_csum_descr(txb + s_off, s_len, 0x4100 + tx_idx,
+                                        start if s_idx == 0 else None,
+                                        off if s_idx == 0 else 0, more))
+                tx_idx += 1
+            assert pos == len(frame), "%s seg lengths != frame len" % label
+        elif gather:
             split = 126
             assert len(frame) > split
             ram.write(txb, frame[:split])
@@ -239,6 +255,21 @@ async def run_suite(dut):
     frame, start, off, _ = protocol_frame(512, outer=0x0800, l4=6)
     await send(frame, (start, off), gather=True, meta=(1, 1, 6),
                label="gather 126+386 IPv4/TCP checksum")
+
+    # Unaligned gather (realistic 1500B GSO head + 4KiB-crossing frag) with
+    # hardware TX checksum offload.
+    frame, start, off, _ = protocol_frame(1514, outer=0x0800, l4=6)
+    await send(frame, (start, off), segs=[(0x0002, 66), (0x1F7B, 1448)],
+               meta=(1, 1, 6),
+               label="unaligned gather 66+1448 IPv4/TCP checksum")
+
+    # Multi-segment odd-offset unaligned gather with odd total length and
+    # IPv4/UDP checksum offload.
+    frame, start, off, _ = protocol_frame(173, outer=0x0800, l4=17)
+    await send(frame, (start, off),
+               segs=[(0x000F, 15), (0x017F, 51), (0x0FF9, 107)],
+               meta=(1, 1, 17),
+               label="unaligned 3seg 15+51+107 IPv4/UDP checksum")
 
     # Abort a checksum-enabled frame on its second 128B DMA read op. The
     # first op has already streamed into tx_cs_acc; its partial sum must not

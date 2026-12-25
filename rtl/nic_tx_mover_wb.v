@@ -301,7 +301,7 @@ reg        stream_active;
 reg        errbeat_active;
 reg        purge_on;        // dropping beats (set locally at the err beat)
 reg        purge_armed;     // DISCARD target loaded
-reg [6:0]  closes;          // op closes this frame (<= 71)
+reg [6:0]  closes;          // op closes this frame (<= 86)
 reg [6:0]  purge_target;
 reg [10:0] words_goal;      // ceil(frame bytes / BUF_BYTES) <= 1125
 reg [10:0] words_sent;
@@ -319,17 +319,14 @@ wire [4:0] wq_free = 5'd16 - wq_occ;
 
 // ---- beat intake: pack the *valid* bytes of each response beat into a
 // contiguous word stream ----
-// rd_rsp_be_i marks which bytes of a beat belong to the frame, so an op
-// whose length is not a multiple of BUF_BYTES ends in a partial beat.
-// With one record per frame that only happens on the frame's last op, and
-// the surplus bytes land past the frame end where words_goal drops them.
-// With gather it happens *inside* the frame: the driver's bounce prefix
-// runs up to the next 128B boundary, so its length is arbitrary (126B for
-// a chunk that starts 2B into a block). Pushing whole beats there put the
-// surplus bytes into the middle of the frame and shifted every later byte
-// — a 126B + 386B frame came out with 2 bytes inserted at offset 126 and
-// its last 2 bytes cut off. So the valid bytes are accumulated here and
-// emitted as full words, and the frame's final partial word is zero
+// rd_rsp_be_i marks which bytes of a beat belong to the frame (a
+// contiguous run of 1s starting at any lane 0..BEAT_BYTES-1). Unaligned
+// read addresses produce leading zeros on the first beat of an op, and
+// op lengths that are not a multiple of BUF_BYTES produce trailing zeros
+// on the last beat (or both on a single-beat unaligned op). Each beat's
+// masked bytes are right-shifted by its lowest set lane (`beat_lead`) so
+// valid bytes always start at lane 0 before being appended into `acc`
+// and emitted as full words; the frame's final partial word is zero
 // padded and pushed once its last byte has arrived. One word per beat at
 // most, hence BUF_BYTES == BEAT_BYTES (asserted above).
 reg [BUF_BITS-1:0] acc;           // pending bytes, oldest in the LSBs
@@ -338,12 +335,22 @@ reg [14:0]         bytes_in;      // valid frame bytes accepted so far
 reg [13:0]         frame_bytes;   // STREAM command arg
 reg                tail_done;     // the padded final word is already in wq
 
+localparam BEAT_IDX_W = (BEAT_BYTES > 1) ? $clog2(BEAT_BYTES) : 1;
+
 integer bi;
 reg [4:0] beat_k;
 always @(*) begin
     beat_k = 5'd0;
     for (bi = 0; bi < BEAT_BYTES; bi = bi + 1)
         if (rd_rsp_be_i[bi]) beat_k = beat_k + 5'd1;
+end
+
+integer bl;
+reg [BEAT_IDX_W-1:0] beat_lead;
+always @(*) begin
+    beat_lead = {BEAT_IDX_W{1'b0}};
+    for (bl = BEAT_BYTES - 1; bl >= 0; bl = bl - 1)
+        if (rd_rsp_be_i[bl]) beat_lead = bl[BEAT_IDX_W-1:0];
 end
 
 wire [BUF_BITS-1:0] beat_data;
@@ -355,8 +362,9 @@ for (gbm = 0; gbm < BEAT_BYTES; gbm = gbm + 1) begin : g_beat_mask
 end
 endgenerate
 
+wire [BUF_BITS-1:0]   beat_aligned = beat_data >> {beat_lead, 3'b000};
 wire [2*BUF_BITS-1:0] cat = {{BUF_BITS{1'b0}}, acc}
-                         | ({{BUF_BITS{1'b0}}, beat_data} << {acc_n, 3'b000});
+                         | ({{BUF_BITS{1'b0}}, beat_aligned} << {acc_n, 3'b000});
 wire [4:0] cat_n    = acc_n + beat_k;
 wire       cat_full = (cat_n >= BUF_BYTES);
 

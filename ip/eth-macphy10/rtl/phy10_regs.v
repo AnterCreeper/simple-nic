@@ -58,19 +58,29 @@
 //            3.52/3.53: same single-lane rule, both rows read 0
 //                 (45.2.3.24)
 //     row 32 0x3_0040  r3.32 PCS status 1 / r3.33 PCS status 2
-//            3.32: [12] receive link status (live)  [2]=1 PRBS31 ability
-//                  [1] high BER (live)  [0] block lock (live)
+//            3.32: [12] receive link status (live)  [3]=1 PRBS9 ability
+//                  [2]=1 PRBS31 ability  [1] high BER (live)
+//                  [0] block lock (live)
 //            3.33: [15] latched block lock (LL, COR)
 //                  [14] latched high BER (LH, COR)
 //                  [13:8] BER counter — 6-bit invalid-header count,
 //                         saturating at 0x3F, clear-on-read
 //                  [7:0] errored blocks counter (saturating, COR)
+//     row 33 0x3_0044  r3.34/r3.35 test-pattern seed A [31:0] (RW)
+//     row 34 0x3_0048  r3.36/r3.37 test-pattern seed A [57:32] (RW; 3.37[15:10] RO 0)
+//     row 35 0x3_004C  r3.38/r3.39 test-pattern seed B [31:0] (RW)
+//     row 36 0x3_0050  r3.40/r3.41 test-pattern seed B [57:32] (RW; 3.41[15:10] RO 0)
 //     row 37 0x3_0054  r3.42 test-pattern control / r3.43 test-pattern
 //                      error counter
-//            3.42: [5] PRBS31 receive enable (RW)  [4] PRBS31 transmit
-//                  enable (RW); PRBS9/pseudo-random/square-wave patterns
-//                  not implemented (bits read 0, writes absorbed)
-//            3.43: [15:0] PRBS31 error counter (saturating, COR)
+//            3.42: [6] PRBS9 transmit enable (RW)
+//                  [5] PRBS31 receive enable (RW)
+//                  [4] PRBS31 transmit enable (RW)
+//                  [3] transmit test-pattern enable (RW)
+//                  [2] receive test-pattern enable (RW)
+//                  [1] test-pattern select (RW: 1=square wave, 0=pseudo-random)
+//                  [0] data pattern select (RW: 1=zeros, 0=LF)
+//                  [15:7] RO 0 (3.42.7 scrambled idle not used on 10GBASE-R)
+//            3.43: [15:0] test-pattern error counter (saturating, COR)
 //
 // Latching mirrors mgmt.vhd: latched-low bits are forced 0 while the
 // live signal is low and re-arm to 1 on a read of their register;
@@ -157,6 +167,10 @@ module phy10_regs (
     localparam ROW_PCS_BLKLOCK= 7'd41;  // 0x3_0064 r3.50/r3.51
     localparam ROW_PCS_ALIGN  = 7'd42;  // 0x3_0068 r3.52/r3.53
     localparam ROW_PCS_STAT   = 7'd32;  // 0x3_0040 r3.32/r3.33
+    localparam ROW_PCS_SEEDA0 = 7'd33;  // 0x3_0044 r3.34/r3.35
+    localparam ROW_PCS_SEEDA1 = 7'd34;  // 0x3_0048 r3.36/r3.37
+    localparam ROW_PCS_SEEDB0 = 7'd35;  // 0x3_004C r3.38/r3.39
+    localparam ROW_PCS_SEEDB1 = 7'd36;  // 0x3_0050 r3.40/r3.41
     localparam ROW_PCS_TPTN   = 7'd37;  // 0x3_0054 r3.42/r3.43
 
     // ================= PHY instance =================
@@ -167,7 +181,9 @@ module phy10_regs (
 
     // internal configuration state (write side effects via snoop, tx_clk)
     reg        pcs_lpbk_r, pma_lpbk_r, low_pwr_r, tx_dis_r;
-    reg        prbs31_tx_en_r, prbs31_rx_en_r;
+    reg        prbs9_tx_en_r, prbs31_tx_en_r, prbs31_rx_en_r;
+    reg        tp_tx_en_r, tp_rx_en_r, tp_sel_r, tp_data_sel_r;
+    reg [57:0] tp_seed_a_r, tp_seed_b_r;
     // self-clearing reset countdowns (reads return 1 while running)
     reg [3:0]  pcs_rst_cnt, pma_rst_cnt;
     wire       pcs_rst_r = |pcs_rst_cnt;
@@ -181,17 +197,20 @@ module phy10_regs (
     // (quasi-static levels / reset pulse, two-flop each)
     reg [1:0] pcs_rst_rxq = 2'b00;
     reg [1:0] prbs31_rx_en_q = 2'b00;
+    reg [1:0] tp_rx_en_q = 2'b00;
     reg [1:0] pcs_lpbk_rxq = 2'b00;
     reg [1:0] pma_lpbk_rxq = 2'b00;
     always @(posedge rx_clk) begin
         if (rx_rst) begin
             pcs_rst_rxq    <= 2'b00;
             prbs31_rx_en_q <= 2'b00;
+            tp_rx_en_q     <= 2'b00;
             pcs_lpbk_rxq   <= 2'b00;
             pma_lpbk_rxq   <= 2'b00;
         end else begin
             pcs_rst_rxq    <= {pcs_rst_rxq[0], pcs_rst_r};
             prbs31_rx_en_q <= {prbs31_rx_en_q[0], prbs31_rx_en_r};
+            tp_rx_en_q     <= {tp_rx_en_q[0], tp_rx_en_r};
             pcs_lpbk_rxq   <= {pcs_lpbk_rxq[0], pcs_lpbk_r};
             pma_lpbk_rxq   <= {pma_lpbk_rxq[0], pma_lpbk_r};
         end
@@ -223,6 +242,13 @@ module phy10_regs (
         .rx_sequence_error(phy_seq_error),
         .cfg_tx_prbs31_en (prbs31_tx_en_r),
         .cfg_rx_prbs31_en (prbs31_rx_en_q[1]),
+        .cfg_tx_prbs9_en  (prbs9_tx_en_r),
+        .cfg_tx_tp_en     (tp_tx_en_r),
+        .cfg_rx_tp_en     (tp_rx_en_q[1]),
+        .cfg_tp_sel       (tp_sel_r),
+        .cfg_tp_data_sel  (tp_data_sel_r),
+        .cfg_tp_seed_a    (tp_seed_a_r),
+        .cfg_tp_seed_b    (tp_seed_b_r),
         .cfg_loopback     (pcs_lpbk_rxq[1]),
         .cfg_pma_loopback (pma_lpbk_rxq[1])
     );
@@ -276,8 +302,6 @@ module phy10_regs (
             pma_lpbk_r      <= 1'b0;
             low_pwr_r       <= 1'b0;
             tx_dis_r        <= 1'b0;
-            prbs31_tx_en_r  <= 1'b0;
-            prbs31_rx_en_r  <= 1'b0;
             pcs_rst_cnt     <= 4'd0;
             pma_rst_cnt     <= 4'd0;
         end else begin
@@ -301,14 +325,76 @@ module phy10_regs (
                             if (snoop_wr_data[15]) pcs_rst_cnt <= 4'd15;
                             pcs_lpbk_r <= snoop_wr_data[14];
                         end
-                    ROW_PCS_TPTN:
-                        if (snoop_wr_strb[0]) begin
-                            prbs31_rx_en_r <= snoop_wr_data[5];
-                            prbs31_tx_en_r <= snoop_wr_data[4];
-                        end
                     default: ;
                 endcase
             end
+        end
+    end
+
+    // r3.42 test-pattern control: cleared on tx_rst or PCS soft reset (3.0.15)
+    always @(posedge tx_clk) begin
+        if (tx_rst || pcs_rst_r) begin
+            prbs9_tx_en_r  <= 1'b0;
+            prbs31_rx_en_r <= 1'b0;
+            prbs31_tx_en_r <= 1'b0;
+            tp_tx_en_r     <= 1'b0;
+            tp_rx_en_r     <= 1'b0;
+            tp_sel_r       <= 1'b0;
+            tp_data_sel_r  <= 1'b0;
+        end else if (snoop_wr_vld && snoop_wr_row == ROW_PCS_TPTN && snoop_wr_strb[0]) begin
+            prbs9_tx_en_r  <= snoop_wr_data[6];
+            prbs31_rx_en_r <= snoop_wr_data[5];
+            prbs31_tx_en_r <= snoop_wr_data[4];
+            tp_tx_en_r     <= snoop_wr_data[3];
+            tp_rx_en_r     <= snoop_wr_data[2];
+            tp_sel_r       <= snoop_wr_data[1];
+            tp_data_sel_r  <= snoop_wr_data[0];
+        end
+    end
+
+    // r3.34..r3.37 test-pattern seed A (58 bits, byte-strobe aware)
+    always @(posedge tx_clk) begin
+        if (tx_rst) begin
+            tp_seed_a_r <= 58'd0;
+        end else if (snoop_wr_vld) begin
+            case (snoop_wr_row)
+                ROW_PCS_SEEDA0: begin
+                    if (snoop_wr_strb[0]) tp_seed_a_r[7:0]   <= snoop_wr_data[7:0];
+                    if (snoop_wr_strb[1]) tp_seed_a_r[15:8]  <= snoop_wr_data[15:8];
+                    if (snoop_wr_strb[2]) tp_seed_a_r[23:16] <= snoop_wr_data[23:16];
+                    if (snoop_wr_strb[3]) tp_seed_a_r[31:24] <= snoop_wr_data[31:24];
+                end
+                ROW_PCS_SEEDA1: begin
+                    if (snoop_wr_strb[0]) tp_seed_a_r[39:32] <= snoop_wr_data[7:0];
+                    if (snoop_wr_strb[1]) tp_seed_a_r[47:40] <= snoop_wr_data[15:8];
+                    if (snoop_wr_strb[2]) tp_seed_a_r[55:48] <= snoop_wr_data[23:16];
+                    if (snoop_wr_strb[3]) tp_seed_a_r[57:56] <= snoop_wr_data[25:24];
+                end
+                default: ;
+            endcase
+        end
+    end
+
+    // r3.38..r3.41 test-pattern seed B (58 bits, byte-strobe aware)
+    always @(posedge tx_clk) begin
+        if (tx_rst) begin
+            tp_seed_b_r <= 58'd0;
+        end else if (snoop_wr_vld) begin
+            case (snoop_wr_row)
+                ROW_PCS_SEEDB0: begin
+                    if (snoop_wr_strb[0]) tp_seed_b_r[7:0]   <= snoop_wr_data[7:0];
+                    if (snoop_wr_strb[1]) tp_seed_b_r[15:8]  <= snoop_wr_data[15:8];
+                    if (snoop_wr_strb[2]) tp_seed_b_r[23:16] <= snoop_wr_data[23:16];
+                    if (snoop_wr_strb[3]) tp_seed_b_r[31:24] <= snoop_wr_data[31:24];
+                end
+                ROW_PCS_SEEDB1: begin
+                    if (snoop_wr_strb[0]) tp_seed_b_r[39:32] <= snoop_wr_data[7:0];
+                    if (snoop_wr_strb[1]) tp_seed_b_r[47:40] <= snoop_wr_data[15:8];
+                    if (snoop_wr_strb[2]) tp_seed_b_r[55:48] <= snoop_wr_data[23:16];
+                    if (snoop_wr_strb[3]) tp_seed_b_r[57:56] <= snoop_wr_data[25:24];
+                end
+                default: ;
+            endcase
         end
     end
 
@@ -417,16 +503,17 @@ module phy10_regs (
             ber_count_q <= ber_count_q + 6'd1;
     end
 
-    // 3.43 PRBS31 test-pattern error counter: saturating 16-bit
-    // accumulate of the per-cycle error popcount, clear-on-read
+    // 3.43 test-pattern error counter: saturating 16-bit accumulate of
+    // rx_error_count (pseudo-random block errors or PRBS31 bit errors),
+    // clear-on-read or on rx_rst / PCS soft reset (not on test disable).
     reg [15:0] prbs_err_q;
     wire [16:0] prbs_err_sum = {1'b0, prbs_err_q} + {10'b0, phy_prbs31_err};
     always @(posedge rx_clk) begin
-        if (rx_rst)
+        if (rx_rst || pcs_rst_rxq[1])
             prbs_err_q <= 16'd0;
         else if (rd_tptn_r)
             prbs_err_q <= 16'd0;
-        else if (prbs31_rx_en_q[1] && |phy_prbs31_err)
+        else if ((tp_rx_en_q[1] || prbs31_rx_en_q[1]) && |phy_prbs31_err)
             prbs_err_q <= prbs_err_sum[16] ? 16'hFFFF : prbs_err_sum[15:0];
     end
 
@@ -545,14 +632,26 @@ module phy10_regs (
         upd_r[ROW_PCS_STAT] = 1'b1;
         next_r[ROW_PCS_STAT*32 +: 32] = {
             s_blk_lock_l, s_hi_ber_l, s_ber_count, s_blk_err, // r3.33
-            3'b000, s_link_up, 8'd0, 1'b0, 1'b1,
+            3'b000, s_link_up, 8'd0, 1'b1, 1'b1,
             s_high_ber, s_block_lock                           // r3.32
         };
+        // r3.34..r3.37 test-pattern seed A (3.37[15:10] RO 0)
+        upd_r[ROW_PCS_SEEDA0] = 1'b1;
+        next_r[ROW_PCS_SEEDA0*32 +: 32] = tp_seed_a_r[31:0];
+        upd_r[ROW_PCS_SEEDA1] = 1'b1;
+        next_r[ROW_PCS_SEEDA1*32 +: 32] = {6'd0, tp_seed_a_r[57:32]};
+        // r3.38..r3.41 test-pattern seed B (3.41[15:10] RO 0)
+        upd_r[ROW_PCS_SEEDB0] = 1'b1;
+        next_r[ROW_PCS_SEEDB0*32 +: 32] = tp_seed_b_r[31:0];
+        upd_r[ROW_PCS_SEEDB1] = 1'b1;
+        next_r[ROW_PCS_SEEDB1*32 +: 32] = {6'd0, tp_seed_b_r[57:32]};
         // r3.42 test-pattern control / r3.43 error counter
         upd_r[ROW_PCS_TPTN] = 1'b1;
         next_r[ROW_PCS_TPTN*32 +: 32] = {
             s_prbs_err,                                     // r3.43
-            10'd0, prbs31_rx_en_r, prbs31_tx_en_r, 4'd0     // r3.42
+            9'd0, prbs9_tx_en_r, prbs31_rx_en_r,
+            prbs31_tx_en_r, tp_tx_en_r, tp_rx_en_r,
+            tp_sel_r, tp_data_sel_r                         // r3.42
         };
     end
 

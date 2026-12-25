@@ -138,7 +138,9 @@ eth_phy_10g_rx_if_inst (
     .rx_block_lock(rx_block_lock),
     .rx_high_ber(rx_high_ber),
     .rx_status(rx_status),
-    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable)
+    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable),
+    .cfg_rx_tp_enable(1'b0),
+    .cfg_tp_data_sel(1'b0)
 );
 
 axis_baser_rx_64 #(

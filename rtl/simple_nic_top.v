@@ -137,7 +137,7 @@ module simple_nic_top #
     // (a latency wall, not a CPU or drop wall). So RX stays on the asset
     // default and TX batches.
     localparam CQ_IDLE_FLUSH_TX = 12800;   // 128 us
-    localparam CQ_IDLE_FLUSH_RX = 64;      // asset default: no RX batching
+    localparam CQ_IDLE_FLUSH_RX = 800;     // 8 us @ 100 MHz
 
     localparam ROW_CTRL       = 0;
     localparam ROW_DIV        = 1;
@@ -418,10 +418,10 @@ module simple_nic_top #
 
     // RX NIC mover client wiring (engine write port 4)
     wire [63:0] rxm_wr_req_addr64;
-    wire [7:0]  rxm_wr_req_len8;
+    wire [10:0] rxm_wr_req_len11;
     wire        rxm_wr_req_relax;
     assign rx_ex_wr_req_addr = rxm_wr_req_addr64[39:0];
-    assign rx_ex_wr_req_len  = {3'b000, rxm_wr_req_len8};
+    assign rx_ex_wr_req_len  = rxm_wr_req_len11;
 
     axi_dma_engine #(
         .AXI_DATA_WIDTH(128),
@@ -439,6 +439,8 @@ module simple_nic_top #
         // read path to the 64b@100MHz stream ceiling (~6.4 Gbps).
         .RD_OP_SLOTS(32),
         .CREDIT_WIN(256),
+        .WR_RSP_DEPTH(16),
+        .BURST_OUT(16),
         .AR_CACHE(4'b1111),   // cacheable+shareable: CCI snoops the APU
         .AR_PROT(3'b000),
         .AW_CACHE(4'b1111),
@@ -755,7 +757,7 @@ module simple_nic_top #
         .rdat_data(rxm_rdat_data),
         .rdat_last(rxm_rdat_last),
         .wr_req_addr_o(rxm_wr_req_addr64),
-        .wr_req_len_o(rxm_wr_req_len8),
+        .wr_req_len_o(rxm_wr_req_len11),
         .wr_req_relax_o(rxm_wr_req_relax),
         .wr_req_vld(rx_ex_wr_req_vld),
         .wr_req_rdy(rx_ex_wr_req_rdy),
@@ -828,6 +830,7 @@ module simple_nic_top #
         .tx_axis_tdata    (mac_tx_tdata),
         .tx_axis_tkeep    (mac_tx_tkeep),
         .tx_axis_tlast    (mac_tx_tlast),
+        .tx_err           (1'b0),
         .tx_axis_tvalid   (mac_tx_tvalid),
         .tx_axis_tready   (mac_tx_tready),
         .rx_axis_tdata    (mac_rx_tdata),

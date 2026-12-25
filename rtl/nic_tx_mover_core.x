@@ -67,7 +67,7 @@ struct TxS {
     cookie: u32,
     ctag: u8,
     issued_b: u14,                   // payload bytes issued (frame)
-    issued_ops: u7,                  // ops issued (<= 71)
+    issued_ops: u7,                  // ops issued (<= 86)
     cmds_sent: u4,                   // wrapper commands issued
     err: u1,
     cause: u3,
@@ -135,11 +135,11 @@ fn tx_idle_out() -> TxO {
     }
 }
 
-// Per-record checks: 128B-aligned address, non-zero length within the
-// frame cap, and checksum metadata only when explicitly enabled.
+// Per-record checks: non-zero length within the frame cap, and checksum
+// metadata only when explicitly enabled (arbitrary 1-byte address
+// alignment is supported).
 fn rec_bad(rec: uN[128]) -> u1 {
-    (rec[0:7] != u7:0 ||
-     (rec[79:80] == u1:0 && rec[80:96] != u16:0) ||
+    ((rec[79:80] == u1:0 && rec[80:96] != u16:0) ||
      rec[64:78] == u14:0 || rec[64:78] > FRAME_MAX) as u1
 }
 
@@ -329,14 +329,18 @@ fn tx_step(s: TxS, i: TxI) -> (TxS, TxO) {
         }
     } else if s.fsm == FSM_RUN {
         let err_now = (s.err | i.err_seen) as u1;
-        // Issue loop: stop at frame end or the first error. Ops never
-        // straddle a segment boundary, so a gather frame is just the same
-        // 128B ops walked across the segment table.
+        // Issue loop: stop at frame end or the first error. Slice each op
+        // to the next 128B boundary (and never past segment end), so no
+        // read ever crosses a 128B or 4 KiB boundary and all interior ops
+        // of an unaligned segment are 128B-aligned.
         let cur_len = rd14(s.seg_len, s.cur);
         let seg_rem = cur_len - s.seg_off;
+        let cur_addr = rd64(s.seg_addr, s.cur) + s.seg_off as u64;
+        let room128 = u8:128 - (cur_addr[0:7] as u8);
         let issuing = s.issued_b < s.len && seg_rem != u14:0 &&
                       err_now == u1:0 && i.req_ok == u1:1;
-        let oplen = if seg_rem >= OP_BYTES { u8:128 } else { seg_rem[0:8] };
+        let oplen = if seg_rem >= (room128 as u14) { room128 }
+                    else { seg_rem[0:8] };
         let issued_b = if issuing { s.issued_b + oplen as u14 }
                        else { s.issued_b };
         let issued_ops = if issuing { s.issued_ops + u7:1 }
@@ -371,8 +375,7 @@ fn tx_step(s: TxS, i: TxI) -> (TxS, TxO) {
         };
         let o1 = TxO {
             req_v: issuing as u1,
-            req: Req { len: oplen,
-                       addr: rd64(s.seg_addr, s.cur) + s.seg_off as u64 },
+            req: Req { len: oplen, addr: cur_addr },
             cmd_v: firing as u1,
             cmd: Cmd { kind: CMD_STREAM, arg: s.len },
             ..o0
@@ -563,30 +566,36 @@ fn test_clean_frame_flow() {
 
 #[test]
 fn test_bad_descriptors() {
-    // Misaligned address: completion with cause 4, nothing moved.
+    // Zero length: completion with cause 4, nothing moved.
     let s = tx_idle();
     let (s, _) = tx_step(s, TxI {
-        rec_v: u1:1, rec: mk_rec(u64:0x1004, u14:300, u32:7),
+        rec_v: u1:1, rec: mk_rec(u64:0x1000, u14:0, u32:7),
         ..run_ready(s, u4:0)
     });
-    assert_eq(s.fsm, FSM_CPL);
-    assert_eq(s.err, u1:1);
+    assert_eq((s.fsm, s.err), (FSM_CPL, u1:1));
     let (s, o) = tx_step(s, run_ready(s, u4:0));
     assert_eq(o.cpl, cpl_record(u32:7, u1:1, CAUSE_REJECT, u14:0,
-                                u64:0x1004, u1:1));
+                                u64:0x1000, u1:1));
     assert_eq(s.fsm, FSM_IDLE);
-    // Zero length and oversized length are also rejected.
+    // Oversized length (> FRAME_MAX) is rejected.
     let (s, _) = tx_step(s, TxI {
-        rec_v: u1:1, rec: mk_rec(u64:0x1000, u14:0, u32:0),
+        rec_v: u1:1, rec: mk_rec(u64:0x1000, u14:9001, u32:8),
         ..run_ready(s, u4:0)
     });
-    assert_eq((s.fsm, s.err), (FSM_CPL, u1:1));
+    assert_eq((s.fsm, s.err, s.cause), (FSM_CPL, u1:1, CAUSE_REJECT));
     let (s, _) = tx_step(s, run_ready(s, u4:0));
+    // Non-zero checksum metadata without csum_en is rejected.
+    let bad_csum = bit_slice_update(mk_rec(u64:0x1003, u14:100, u32:9),
+                                    u32:80, u8:34);
     let (s, _) = tx_step(s, TxI {
-        rec_v: u1:1, rec: mk_rec(u64:0x1000, u14:9001, u32:0),
+        rec_v: u1:1, rec: bad_csum,
         ..run_ready(s, u4:0)
     });
-    assert_eq((s.fsm, s.err), (FSM_CPL, u1:1));
+    assert_eq((s.fsm, s.err, s.cause), (FSM_CPL, u1:1, CAUSE_REJECT));
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq(o.cpl, cpl_record(u32:9, u1:1, CAUSE_REJECT, u14:0,
+                                u64:0x1003, u1:1));
+    assert_eq(s.fsm, FSM_IDLE);
 }
 
 #[test]
@@ -848,18 +857,132 @@ fn test_gather_total_over_cap_rejected() {
 }
 
 #[test]
-fn test_gather_misaligned_segment_rejected() {
+fn test_unaligned_single_segment() {
+    // 300B frame at 0x1003: first op trims to the 128B boundary (125B),
+    // then aligned 128B, then 47B tail.
     let s = tx_idle();
     let (s, _) = tx_step(s, TxI {
-        rec_v: u1:1, rec: mk_seg(u64:0x1000, u14:128, u32:1, u1:1),
+        rec_v: u1:1, rec: mk_rec(u64:0x1003, u14:300, u32:0xC1),
         ..run_ready(s, u4:0)
     });
+    assert_eq((s.fsm, s.err, s.len), (FSM_PHV, u1:0, u14:300));
+    let (s, _) = tx_step(s, run_ready(s, u4:0));
+    let (s, _) = tx_step(s, TxI { gnt_v: u1:1, ..run_ready(s, u4:0) });
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, o.req.addr, o.req.len), (u1:1, u64:0x1003, u8:125));
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, o.req.addr, o.req.len), (u1:1, u64:0x1080, u8:128));
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, o.req.addr, o.req.len), (u1:1, u64:0x1100, u8:47));
+    assert_eq((s.issued_b, s.issued_ops), (u14:300, u7:3));
+    let (s, _) = tx_step(s, run_ready(s, u4:1));
+    assert_eq(s.fsm, FSM_CPL);
+    let (s, o) = tx_step(s, run_ready(s, u4:1));
+    assert_eq(o.cpl, cpl_record(u32:0xC1, u1:0, u3:0, u14:300,
+                                u64:0x1003, u1:1));
+    assert_eq(s.fsm, FSM_IDLE);
+}
+
+#[test]
+fn test_unaligned_4k_boundary_split() {
+    // 64B segment at 0x1FF0 crosses the 4 KiB boundary at 0x2000: slicing
+    // to 128B boundaries splits it into 0x1FF0 (16B) and 0x2000 (48B).
+    let s = tx_idle();
     let (s, _) = tx_step(s, TxI {
-        rec_v: u1:1, rec: mk_seg(u64:0x2040, u14:128, u32:2, u1:0),
+        rec_v: u1:1, rec: mk_rec(u64:0x1FF0, u14:64, u32:0xC2),
         ..run_ready(s, u4:0)
     });
-    assert_eq((s.fsm, s.err), (FSM_CPL, u1:1));
-    assert_eq(s.nseg, u4:2);
+    assert_eq((s.fsm, s.err), (FSM_PHV, u1:0));
+    let (s, _) = tx_step(s, run_ready(s, u4:0));
+    let (s, _) = tx_step(s, TxI { gnt_v: u1:1, ..run_ready(s, u4:0) });
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, o.req.addr, o.req.len), (u1:1, u64:0x1FF0, u8:16));
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, o.req.addr, o.req.len), (u1:1, u64:0x2000, u8:48));
+    assert_eq((s.issued_b, s.issued_ops), (u14:64, u7:2));
+}
+
+#[test]
+fn test_unaligned_gather_two_segments() {
+    // 66B at 0x1002 + 1448B at 0x207E = 1514B:
+    //   seg 0: 0x1002 len 66 (fits within 128B boundary)
+    //   seg 1: 0x207E len 2, 11x 128B (0x2080..0x2580), 0x2600 len 38
+    let s = tx_idle();
+    let (s, _) = tx_step(s, TxI {
+        rec_v: u1:1, rec: mk_seg(u64:0x1002, u14:66, u32:0xD1, u1:1),
+        ..run_ready(s, u4:0)
+    });
+    assert_eq((s.fsm, s.err), (FSM_SEG, u1:0));
+    let (s, _) = tx_step(s, TxI {
+        rec_v: u1:1, rec: mk_seg(u64:0x207E, u14:1448, u32:0xD2, u1:0),
+        ..run_ready(s, u4:0)
+    });
+    assert_eq((s.fsm, s.err, s.len, s.nseg), (FSM_PHV, u1:0, u14:1514, u4:2));
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.phv_v, o.phv.len), (u1:1, u14:1514));
+    let (s, _) = tx_step(s, TxI { gnt_v: u1:1, ..run_ready(s, u4:0) });
+    // op 0: seg 0
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req.addr, o.req.len), (u64:0x1002, u8:66));
+    // op 1: seg 1 prefix to 128B boundary
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req.addr, o.req.len), (u64:0x207E, u8:2));
+    // ops 2..12: eleven 128B-aligned interior ops
+    let (s, _) = for (k, (s, _)) in u32:0..u32:11 {
+        let (ns, o) = tx_step(s, run_ready(s, u4:0));
+        assert_eq((o.req.addr, o.req.len),
+                  (u64:0x2080 + (k as u64) * u64:128, u8:128));
+        (ns, o)
+    }((s, tx_idle_out()));
+    // op 13: seg 1 tail
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req.addr, o.req.len), (u64:0x2600, u8:38));
+    assert_eq((s.issued_b, s.issued_ops), (u14:1514, u7:14));
+    // completions carry each segment's original unaligned addr & len
+    let (s, _) = tx_step(s, run_ready(s, u4:1));
+    assert_eq(s.fsm, FSM_CPL);
+    let (s, o) = tx_step(s, run_ready(s, u4:1));
+    assert_eq(o.cpl, cpl_record(u32:0xD1, u1:0, u3:0, u14:66,
+                                u64:0x1002, u1:0));
+    let (s, o) = tx_step(s, run_ready(s, u4:1));
+    assert_eq(o.cpl, cpl_record(u32:0xD2, u1:0, u3:0, u14:1448,
+                                u64:0x207E, u1:1));
+    assert_eq(s.fsm, FSM_IDLE);
+}
+
+#[test]
+fn test_worst_case_8seg_9000b_unaligned_ops() {
+    // Worst-case op count for 8 segments totaling 9000B:
+    //   7 segments of 2B at offset 127 (each 1B + 1B = 2 ops -> 14 ops, 14B)
+    //   1 segment of 8986B at offset 127 (1B + 70*128B + 25B = 72 ops)
+    // Total = 86 ops (<= 127, no u7 wrap).
+    let s = tx_idle();
+    let (s, _) = for (i, (s, _)) in u32:0..u32:7 {
+        tx_step(s, TxI {
+            rec_v: u1:1,
+            rec: mk_seg(u64:0x107F + (i as u64) * u64:0x1000, u14:2,
+                        i as u32, u1:1),
+            ..run_ready(s, u4:0)
+        })
+    }((s, tx_idle_out()));
+    let (s, _) = tx_step(s, TxI {
+        rec_v: u1:1,
+        rec: mk_seg(u64:0x807F, u14:8986, u32:7, u1:0),
+        ..run_ready(s, u4:0)
+    });
+    assert_eq((s.fsm, s.err, s.len, s.nseg), (FSM_PHV, u1:0, u14:9000, u4:8));
+    let (s, _) = tx_step(s, run_ready(s, u4:0));
+    let (s, _) = tx_step(s, TxI { gnt_v: u1:1, ..run_ready(s, u4:0) });
+    let (s, o) = for (k, (s, _)) in u32:0..u32:86 {
+        let (ns, o) = tx_step(s, run_ready(s, u4:0));
+        assert_eq(o.req_v, u1:1);
+        (ns, o)
+    }((s, tx_idle_out()));
+    assert_eq((o.req.addr, o.req.len), (u64:0xA380, u8:25));
+    assert_eq((s.issued_b, s.issued_ops), (u14:9000, u7:86));
+    // Next activation issues no more ops.
+    let (s, o) = tx_step(s, run_ready(s, u4:0));
+    assert_eq((o.req_v, s.issued_ops), (u1:0, u7:86));
 }
 
 #[test]

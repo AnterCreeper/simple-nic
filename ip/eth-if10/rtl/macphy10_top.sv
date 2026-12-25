@@ -43,7 +43,7 @@
 //     +0x40 MAC CTRL                  RW [0]=tx_en [1]=rx_en (0 after reset)
 //     +0x44 MAC STATUS                RO [0]=tx_busy [1]=rx_busy
 //                                       [2]=clk stable [3]=local fault
-//                                       [4]=remote fault
+//                                       [4]=remote fault [5]=tx_fault
 //     +0x48 MAC TX_FRAMES             RO
 //     +0x4C MAC RX_FRAMES             RO
 //     +0x50 MAC RX_ERR_FRAMES         RO
@@ -56,9 +56,10 @@
 //     0x3_0000..0x3_0068  PCS (MMD 3): control 1 (reset/loopback),
 //                         status 1, speed ability, status 2 (fault
 //                         LH/COR), 3.32/3.33 link/block-lock/BER/
-//                         errored-blocks (LL/LH/COR), 3.42/3.43 PRBS31
-//                         test-pattern control/error counter; 3.50-3.53
-//                         multi-lane rows read 0 (single-lane PCS)
+//                         errored-blocks (LL/LH/COR) and PRBS31/PRBS9
+//                         abilities, 3.34..3.41 test-pattern Seed A/B,
+//                         3.42/3.43 test-pattern control/error counter;
+//                         3.50-3.53 multi-lane rows read 0 (single-lane PCS)
 
 `default_nettype none
 
@@ -109,6 +110,7 @@ module macphy10_top #(
     input  wire [63:0] tx_axis_tdata,
     input  wire [ 7:0] tx_axis_tkeep,
     input  wire        tx_axis_tlast,
+    input  wire        tx_err,
     input  wire        tx_axis_tvalid,
     output wire        tx_axis_tready,
     output wire [63:0] rx_axis_tdata,
@@ -331,6 +333,7 @@ mac10_regs mac (
     .tx_axis_tdata    (tx_axis_tdata),
     .tx_axis_tkeep    (tx_axis_tkeep),
     .tx_axis_tlast    (tx_axis_tlast),
+    .tx_err           (tx_err),
     .tx_axis_tvalid   (tx_axis_tvalid),
     .tx_axis_tready   (tx_axis_tready),
     .rx_axis_tdata    (mac_rx_tdata),
@@ -421,10 +424,12 @@ endfunction
 // phy10_regs local rows that are never engine-driven stay holes (zero
 // storage). PMA: 6..15 (row 7 package-id is engine-driven constant 0, but
 // storing zeros buys nothing); PCS: 21..31 (row 23 is the same constant-0
-// package id), 33..36, 38..47. 3.50/3.51 and 3.52/3.53 (local rows 41,
-// 42) read zero on single-lane 10GBASE-R, so they are zero holes too.
+// package id), 38..47 (rows 33..36 are live Seed A/B, 3.34..3.41).
+// 3.50/3.51 and 3.52/3.53 (local rows 41, 42) read zero on single-lane
+// 10GBASE-R, so they are zero holes too.
 // The clause-45 rows the citizen drives real data into stay live and get
-// narrow bit masks below: 1.2/1.3 and 3.2/3.3 DEVID.
+// narrow bit masks below: 1.2/1.3 and 3.2/3.3 DEVID, 3.36/3.37 and
+// 3.40/3.41 Seed A/B upper halves.
 localparam [NREG-1:0] ROW_HOLE = row_range(
     5, 7
 )  // MAC unused
@@ -434,9 +439,6 @@ localparam [NREG-1:0] ROW_HOLE = row_range(
 | row_range(
     8 + 21, 8 + 31
 )  // PCS std (23 = constant-0 package id)
-| row_range(
-    8 + 33, 8 + 36
-)
 | row_range(
     8 + 38, 8 + 47
 )  // incl. 41/42: r3.50..3.53 multi-lane rows, zero on one lane
@@ -452,9 +454,11 @@ function [NREG*32-1:0] build_bit_mask;
         for (r = 0; r < NREG; r = r + 1) begin
             case (r)
             0: m = 32'h0000_0003;  // MAC CTRL [1:0]
-            1: m = 32'h0000_001F;  // MAC STATUS [4:0]
+            1: m = 32'h0000_003F;  // MAC STATUS [5:0] (incl. tx_fault)
             9: m = 32'h0000_FFFF;  // PMA r1.2/r1.3 DEVID (0x18EC)
             25: m = 32'h0000_FFFF; // PCS r3.2/r3.3 DEVID (0x18EC)
+            42: m = 32'h03FF_FFFF; // PCS r3.36/r3.37 Seed A[57:32] (3.37[15:10] RO 0)
+            44: m = 32'h03FF_FFFF; // PCS r3.40/r3.41 Seed B[57:32] (3.41[15:10] RO 0)
             56: m = 32'h0000_1F0F; // GT_CAPS lanes[3:0], caps[12:8]
             57: m = 32'h0000_0FFF; // SERDES_CTRL [11:0]
             58: m = 32'h00FF_FFFF; // GT_ANALOG [23:0]

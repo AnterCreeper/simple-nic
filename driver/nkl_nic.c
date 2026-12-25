@@ -9,15 +9,16 @@
  * register stride; 256-entry TX rings and 512-entry RX rings of 16-byte
  * records. Each queue has its own completion NAPI and IRQ (TX SPI 121+q,
  * RX SPI 125+q); TX additionally has a per-queue qdisc lock, so -P flows
- * scale across cores. TX descriptors carry a host buffer (128B aligned,
- * 1..9000 B); RX descriptors carry a free buffer from the queue's
- * page_pool. Buffers are cacheable pages with streaming DMA mappings
- * (dma_map_single + sync at each ownership handoff): the platform has no
- * CCI snoop, so dma_alloc_coherent lands in Normal-NC memory whose CPU
- * reads run at ~100-300 MB/s on the A53 (measured ~75 us per 9K frame of
- * softirq, capping RX at ~0.7 Gbps). Cacheable pages plus page_pool
- * recycling removed that wall; the movers' 128B alignment contract is
- * met by page alignment.
+ * scale across cores. TX descriptors carry a host buffer (arbitrary
+ * 1-byte alignment, 1..9000 B; the TX mover slices DMA reads at 128B
+ * boundaries); RX descriptors carry a free buffer from the queue's
+ * page_pool (128B aligned). Buffers are cacheable pages with streaming
+ * DMA mappings (dma_map_single/dma_map_page + sync at each ownership
+ * handoff): the platform has no CCI snoop, so dma_alloc_coherent lands
+ * in Normal-NC memory whose CPU reads run at ~100-300 MB/s on the A53
+ * (measured ~75 us per 9K frame of softirq, capping RX at ~0.7 Gbps).
+ * Cacheable pages plus page_pool recycling removed that wall; the RX
+ * mover's 128B alignment contract is met by page alignment.
  *
  * Completions are consumed via the CQ shadow-tail: the CQ engine
  * publishes a head/tail shadow to the CQ_WB address covering only
@@ -54,7 +55,9 @@
 #include <linux/platform_device.h>
 #include <linux/rtnetlink.h>
 
-#define NKL_RING        256       /* TX ring == tx queue_pair RING_DEPTH */
+#define NKL_RING           256       /* TX ring == tx queue_pair RING_DEPTH */
+#define NKL_TX_MAX_SEG     8
+#define NKL_TX_WAKE_THRESH (NKL_TX_MAX_SEG * 2)
 #define NKL_RX_RING     512       /* RX ring == rx queue_pair RING_DEPTH.
                                    * 256 x 16K pages starved the mover under
                                    * stack hold (oflow -> TCP retransmit cap
@@ -165,15 +168,13 @@ static unsigned int qctl_timeout_us = 50000;
 module_param(qctl_timeout_us, uint, 0644);
 MODULE_PARM_DESC(qctl_timeout_us, "qctl mailbox poll budget in microseconds");
 /* TX gather: one descriptor per contiguous piece of the skb, each mapped
- * straight to the DMA (no bounce copy). ON by default — it is the
- * zero-copy path and is verified on this bitstream: 64 MiB TCP transfer
- * with 2.27 pieces/frame, md5 identical at both ends, and ~11% more TX
- * throughput than the copy path. Set to 0 to force one bounce record per
- * frame (diagnostic, e.g. a bitstream with a one-record mover). */
+ * straight to the DMA (no bounce copy or 128B prefix splitting). ON by
+ * default — it is the zero-copy path. Set to 0 to force one bounce
+ * record per frame (diagnostic). */
 static bool tx_gather = true;
 module_param(tx_gather, bool, 0644);
 MODULE_PARM_DESC(tx_gather, "map each skb piece straight to DMA (0 = force the bounce-buffer copy path)");
-static unsigned int tx_gather_min = 2048;
+static unsigned int tx_gather_min = 256;
 module_param(tx_gather_min, uint, 0644);
 MODULE_PARM_DESC(tx_gather_min, "minimum skb length (bytes) for zero-copy TX gather; shorter frames use one bounce descriptor");
 static bool tx_xps = true;
@@ -199,18 +200,31 @@ MODULE_PARM_DESC(rx_drop, "drop RX frames in the driver (PL ceiling test)");
 #define I2C_ENT_RESTART (1 << 9)
 #define I2C_ENT_STOP    (1 << 10)
 
-/* 16-byte record fields (little-endian) */
-#define REC_LEN(rec)        (get_unaligned_le16((rec) + 8) & 0x3fff)
-#define REC_CAUSE(rec)      ((rec)[10] & 0x7)
-#define REC_ERR(rec)        ((rec)[11] & 0x40)
-#define REC_LAST(rec)       ((rec)[11] & 0x80)   /* final segment of a frame */
-#define REC_COOKIE(rec)     (get_unaligned_le32((rec) + 12))
+/* 16-byte record fields (little-endian).
+ * Upper 64 bits (bytes 8..15) of a completion record pack:
+ *   [13:0] len, [18:16] cause, [30] err, [31] last, [63:32] cookie.
+ * Lower 64 bits (bytes 0..7) carry the TX buffer address or RX checksum/parse
+ * metadata ({..., [17]=parsed, [16]=valid, [15:0]=raw_sum}).
+ * Reading each 64-bit half once avoids multiple serial Normal-NC stalls on A53.
+ */
+#define CQE_LEN(hi)         ((u32)((hi) & 0x3fffULL))
+#define CQE_CAUSE(hi)       ((u32)(((hi) >> 16) & 0x7ULL))
+#define CQE_ERR(hi)         (!!((hi) & BIT_ULL(30)))
+#define CQE_LAST(hi)        (!!((hi) & BIT_ULL(31)))
+#define CQE_COOKIE(hi)      ((u32)((hi) >> 32))
+#define NKL_CQ_BATCH        8
 
 #ifndef NKL_NTXQ
 #define NKL_NTXQ        4         /* TX queues in use (PL NQ=4); override for bench */
 #endif
 
 struct nkl_nic;
+
+enum nkl_tx_map_type {
+    NKL_TX_MAP_NONE = 0,    /* slot used its bounce buffer */
+    NKL_TX_MAP_SINGLE,      /* dma_map_single() on skb linear head */
+    NKL_TX_MAP_PAGE,        /* skb_frag_dma_map() on paged skb_frag_t */
+};
 
 /* one TX queue: rings, bounce pool, cursors, completion NAPI + IRQ.
  * The qdisc layer serializes producers per queue; the completion NAPI
@@ -228,12 +242,13 @@ struct nkl_txq {
     dma_addr_t              cq_shadow_dma;
     struct nkl_buf         *bufs;       /* [NKL_RING] */
     struct sk_buff        **skb;        /* [NKL_RING] */
-    /* gather: a frame may span several descriptors. seg_dma is the mapping
-     * to unmap on completion (0 = the slot used its bounce buffer) and
+    /* gather: a frame may span several descriptors. seg_map_type selects
+     * bounce vs dma_unmap_single vs dma_unmap_page on completion, and
      * seg_last marks the frame's final segment, which owns the skb. */
-    dma_addr_t             *seg_dma;    /* [NKL_RING] */
-    u32                    *seg_len;    /* [NKL_RING] */
-    bool                   *seg_last;   /* [NKL_RING] */
+    dma_addr_t             *seg_dma;      /* [NKL_RING] */
+    u32                    *seg_len;      /* [NKL_RING] */
+    u8                     *seg_map_type; /* [NKL_RING] enum nkl_tx_map_type */
+    bool                   *seg_last;     /* [NKL_RING] */
     u32                     sq_tail;    /* next TX descriptor slot */
     u32                     sq_tail_hw; /* last sq_tail written to Q_SQ_TAIL */
     u32                     cq_head;    /* next TX completion */
@@ -495,31 +510,31 @@ static void nkl_tx_desc(struct nkl_txq *txq, u32 cursor, dma_addr_t addr,
                         u32 len, u32 cookie, bool more,
                         const struct sk_buff *skb, bool csum_first)
 {
-    u8 *rec = txq->sq + (cursor & (NKL_RING - 1)) * 16;
+    __le64 *rec64 = (__le64 *)(txq->sq + ((cursor & (NKL_RING - 1)) << 4));
     bool hw_csum = csum_first && skb && nkl_tx_csum_hw(skb);
+    /* Bit 78 (hi[14]) is MORE; bit 79 (hi[15]) is csum_en; [87:80] start;
+     * [95:88] offset; [127:96] cookie. Two 64-bit stores coalesce into one
+     * 128-bit Normal-NC write on ARM64 instead of 6 narrow stores. */
+    u64 hi = ((u64)(len & 0x3fff)) |
+             (more ? BIT_ULL(14) : 0) |
+             (hw_csum ? (BIT_ULL(15) |
+                         ((u64)(u8)skb_checksum_start_offset(skb) << 16) |
+                         ((u64)(u8)skb->csum_offset << 24)) : 0) |
+             ((u64)cookie << 32);
 
-    put_unaligned_le64(addr, rec);
-    put_unaligned_le16(len, rec + 8);
-    /* byte 9 is the top of the 16-bit len (zero for any len <= 9000), so
-     * MORE owns bit 6 and checksum enable owns bit 7. Assign, never OR:
-     * a rewritten record must be able to clear either bit again. */
-    rec[9] = (u8)(len >> 8) | (more ? 0x40 : 0x00) |
-             (hw_csum ? 0x80 : 0x00);
-    rec[10] = hw_csum ? (u8)skb_checksum_start_offset(skb) : 0;
-    rec[11] = hw_csum ? (u8)skb->csum_offset : 0;
-    put_unaligned_le32(cookie, rec + 12);
+    WRITE_ONCE(rec64[0], cpu_to_le64((u64)addr));
+    WRITE_ONCE(rec64[1], cpu_to_le64(hi));
 }
 
 static void nkl_rx_desc(struct nkl_rxq *rxq, u32 cursor, dma_addr_t addr,
                         u32 cap, u32 cookie)
 {
-    u8 *rec = rxq->sq + (cursor & (NKL_RX_RING - 1)) * 16;
-
-    put_unaligned_le64(addr, rec);
+    __le64 *rec64 = (__le64 *)(rxq->sq + ((cursor & (NKL_RX_RING - 1)) << 4));
     /* len[13:0] = this buffer's capacity; 0 means "any frame" (legacy) */
-    put_unaligned_le16(cap & 0x3fff, rec + 8);
-    put_unaligned_le16(0, rec + 10);
-    put_unaligned_le32(cookie, rec + 12);
+    u64 hi = ((u64)(cap & 0x3fff)) | ((u64)cookie << 32);
+
+    WRITE_ONCE(rec64[0], cpu_to_le64((u64)addr));
+    WRITE_ONCE(rec64[1], cpu_to_le64(hi));
 }
 
 /* Completion cookies carry a generation in bits [30:16] (bit 31 stays
@@ -533,6 +548,25 @@ static inline u32 nkl_rx_cookie(struct nkl_rxq *rxq, u32 slot)
 }
 
 /* ---- TX completion drain (per queue) ---- */
+
+static inline void nkl_tx_unmap_slot(struct nkl_nic *priv,
+                                     struct nkl_txq *txq, u32 slot)
+{
+    switch (txq->seg_map_type[slot]) {
+    case NKL_TX_MAP_SINGLE:
+        dma_unmap_single(priv->dev, txq->seg_dma[slot],
+                         txq->seg_len[slot], DMA_TO_DEVICE);
+        break;
+    case NKL_TX_MAP_PAGE:
+        dma_unmap_page(priv->dev, txq->seg_dma[slot],
+                       txq->seg_len[slot], DMA_TO_DEVICE);
+        break;
+    default:
+        break;
+    }
+    txq->seg_map_type[slot] = NKL_TX_MAP_NONE;
+    txq->seg_dma[slot] = 0;
+}
 
 static void nkl_tx_complete(struct nkl_txq *txq, int budget)
 {
@@ -554,8 +588,8 @@ static void nkl_tx_complete(struct nkl_txq *txq, int budget)
         dma_rmb();  /* records covered by the shadow are visible */
 
     for (;;) {
-        u8 *rec = txq->cq + (cq_head & (NKL_RING - 1)) * 16;
-        u32 cookie, slot;
+        u64 hi[NKL_CQ_BATCH];
+        u32 avail, n, i;
 
         if (cq_head == tail) {
             tail = READ_ONCE(*txq->cq_shadow);
@@ -564,60 +598,74 @@ static void nkl_tx_complete(struct nkl_txq *txq, int budget)
             dma_rmb();  /* records covered by refreshed shadow are visible */
         }
 
-        cookie = REC_COOKIE(rec);
-        if (cookie & BIT(31)) {
-            /* AXI probe completion: addr = {bytes, cycles} */
-            priv->probe_cycles = get_unaligned_le32(rec);
-            priv->probe_bytes = get_unaligned_le32(rec + 4);
-            priv->probe_err = REC_ERR(rec);
-            smp_wmb();
-            priv->probe_done = true;
-            cq_head++;
-            continue;
+        avail = tail - cq_head;
+        n = min_t(u32, avail, NKL_CQ_BATCH);
+        /* Pull upper 64 bits of up to NKL_CQ_BATCH CQEs in one tight loop so
+         * the in-order A53 overlaps Normal-NC DDR read latency instead of
+         * stalling serially on cookie/err/len per descriptor. */
+        for (i = 0; i < n; i++) {
+            const __le64 *rec64 =
+                (const __le64 *)(txq->cq + (((cq_head + i) & (NKL_RING - 1)) << 4));
+            hi[i] = le64_to_cpu(READ_ONCE(rec64[1]));
         }
-        slot = cookie & (NKL_RING - 1);
-        /* BQL: every descriptor that leaves the ring counts against the
-         * bytes reported at xmit, including errored ones (the frame is no
-         * longer occupying the ring either way). Use the length we queued
-         * (seg_len), not REC_LEN: an errored completion may report len 0,
-         * and dql must still get back exactly the bytes it was given or it
-         * keeps the queue stopped. A gathered frame reports its packet
-         * once, at the final segment. */
-        cpl_bytes += txq->seg_len[slot];
-        if (txq->seg_last[slot])
-            cpl_pkts++;
-        /* device is done with the slot: unmap an in-place segment, or hand
-         * the bounce buffer back to the CPU */
-        if (txq->seg_dma[slot]) {
-            dma_unmap_single(priv->dev, txq->seg_dma[slot],
-                             txq->seg_len[slot], DMA_TO_DEVICE);
-            txq->seg_dma[slot] = 0;
-        } else {
-            nkl_buf_sync_cpu(priv, &txq->bufs[slot]);
-        }
-        if (REC_ERR(rec)) {
-            txq->dropped++;
-            txq->errs++;
-            dev_warn_ratelimited(priv->dev,
-                                 "TX completion err cause=%d "
-                                 "addr=0x%llx len=%u cookie=0x%x\n",
-                                 REC_CAUSE(rec),
-                                 get_unaligned_le64(rec),
-                                 REC_LEN(rec), cookie);
-        } else {
-            /* a gathered frame completes once per segment: bytes add up,
-             * the packet count belongs to the final segment */
-            txq->bytes += REC_LEN(rec);
-            if (txq->seg_last[slot])
-                txq->packets++;
-        }
-        if (txq->skb[slot]) {
-            napi_consume_skb(txq->skb[slot], budget);
-            txq->skb[slot] = NULL;
-        }
-        txq->seg_last[slot] = false;
 
-        cq_head++;
+        for (i = 0; i < n; i++) {
+            u64 h = hi[i];
+            u32 cookie = CQE_COOKIE(h);
+            u32 slot;
+
+            if (unlikely(cookie & BIT(31))) {
+                const u8 *rec = txq->cq + (((cq_head + i) & (NKL_RING - 1)) << 4);
+                /* AXI probe completion: addr = {bytes, cycles} */
+                priv->probe_cycles = get_unaligned_le32(rec);
+                priv->probe_bytes = get_unaligned_le32(rec + 4);
+                priv->probe_err = CQE_ERR(h);
+                smp_wmb();
+                priv->probe_done = true;
+                continue;
+            }
+            slot = cookie & (NKL_RING - 1);
+            /* BQL: every descriptor that leaves the ring counts against the
+             * bytes reported at xmit, including errored ones (the frame is no
+             * longer occupying the ring either way). Use the length we queued
+             * (seg_len), not CQE_LEN: an errored completion may report len 0,
+             * and dql must still get back exactly the bytes it was given or it
+             * keeps the queue stopped. A gathered frame reports its packet
+             * once, at the final segment. */
+            cpl_bytes += txq->seg_len[slot];
+            if (txq->seg_last[slot])
+                cpl_pkts++;
+            /* device is done with the slot: unmap an in-place segment, or hand
+             * the bounce buffer back to the CPU */
+            if (txq->seg_map_type[slot] != NKL_TX_MAP_NONE)
+                nkl_tx_unmap_slot(priv, txq, slot);
+            else
+                nkl_buf_sync_cpu(priv, &txq->bufs[slot]);
+            txq->seg_len[slot] = 0;
+            if (unlikely(CQE_ERR(h))) {
+                const u8 *rec = txq->cq + (((cq_head + i) & (NKL_RING - 1)) << 4);
+                txq->dropped++;
+                txq->errs++;
+                dev_warn_ratelimited(priv->dev,
+                                     "TX completion err cause=%u "
+                                     "addr=0x%llx len=%u cookie=0x%x\n",
+                                     CQE_CAUSE(h),
+                                     get_unaligned_le64(rec),
+                                     CQE_LEN(h), cookie);
+            } else {
+                /* a gathered frame completes once per segment: bytes add up,
+                 * the packet count belongs to the final segment */
+                txq->bytes += CQE_LEN(h);
+                if (txq->seg_last[slot])
+                    txq->packets++;
+            }
+            if (txq->skb[slot]) {
+                napi_consume_skb(txq->skb[slot], budget);
+                txq->skb[slot] = NULL;
+            }
+            txq->seg_last[slot] = false;
+        }
+        cq_head += n;
     }
     if (cq_head != cq_head0) {
         WRITE_ONCE(txq->cq_head, cq_head);
@@ -632,10 +680,13 @@ static void nkl_tx_complete(struct nkl_txq *txq, int budget)
 
     /* A ring-full stop is ours to release. Do not wake a dql-stopped queue
      * here: dql decides that above from the completion byte budget, and a
-     * blind wake would defeat the point of BQL. */
-    if (!READ_ONCE(priv->recovering) && txq->ring_stopped &&
-        READ_ONCE(txq->sq_tail) - cq_head < NKL_RING) {
-        txq->ring_stopped = false;
+     * blind wake would defeat the point of BQL. Pair with smp_mb() after
+     * publishing cq_head so a concurrent proactive stop in nkl_tx_commit()
+     * cannot miss this drain. */
+    smp_mb();
+    if (!READ_ONCE(priv->recovering) && READ_ONCE(txq->ring_stopped) &&
+        READ_ONCE(txq->sq_tail) - cq_head <= NKL_RING - NKL_TX_WAKE_THRESH) {
+        WRITE_ONCE(txq->ring_stopped, false);
         netif_wake_subqueue(ndev, txq - priv->txq);
     }
 }
@@ -734,10 +785,8 @@ static int nkl_rx_poll(struct nkl_rxq *rxq, int budget)
         dma_rmb();
 
     while (work < budget) {
-        u8 *rec = rxq->cq + (rxq->cq_head & (NKL_RX_RING - 1)) * 16;
-        u32 len, cookie, slot;
-        struct page *pg;
-        bool handed_off = false;
+        u64 lo_b[NKL_CQ_BATCH], hi_b[NKL_CQ_BATCH];
+        u32 avail, n, i;
 
         if (rxq->cq_head == tail) {
             tail = READ_ONCE(*rxq->cq_shadow);
@@ -746,149 +795,163 @@ static int nkl_rx_poll(struct nkl_rxq *rxq, int budget)
             dma_rmb();
         }
 
-        len = REC_LEN(rec);
-        cookie = REC_COOKIE(rec);
-        slot = cookie & (NKL_RX_RING - 1);
-        rxq->rx_segs++;
-
-        if (unlikely(((cookie >> 16) & 0x7fff) != (rxq->gen & 0x7fff))) {
-            /* a record the mover still owed from before the last REINIT.
-             * Its buffer is quarantined and this ring's slot is already
-             * posted, so there is nothing to hand back and nothing to
-             * repost: just consume the record. */
-            rxq->stale++;
-            rxq->cq_head++;
-            work++;
-            continue;
+        avail = tail - rxq->cq_head;
+        n = min_t(u32, min_t(u32, avail, (u32)(budget - work)), NKL_CQ_BATCH);
+        for (i = 0; i < n; i++) {
+            const __le64 *rec64 =
+                (const __le64 *)(rxq->cq + (((rxq->cq_head + i) & (NKL_RX_RING - 1)) << 4));
+            lo_b[i] = le64_to_cpu(READ_ONCE(rec64[0]));
+            hi_b[i] = le64_to_cpu(READ_ONCE(rec64[1]));
         }
 
-        if (unlikely(rx_drop || rxq->discard)) {
-            rxq->packets++;
-            rxq->bytes += len;
-            nkl_rx_frame_drop(rxq);
-            if (!nkl_rx_repost(rxq,
-                               page_pool_get_dma_addr(rxq->pages[slot]),
-                               slot))
-                nkl_rx_drop_page(rxq, slot);
-            rxq->cq_head++;
-            work++;
-            continue;
-        }
+        for (i = 0; i < n; i++) {
+            u64 lo = lo_b[i];
+            u64 hi = hi_b[i];
+            u32 len = CQE_LEN(hi);
+            u32 cookie = CQE_COOKIE(hi);
+            u32 slot = cookie & (NKL_RX_RING - 1);
+            struct page *pg;
+            bool handed_off = false;
 
-        pg = rxq->pages[slot];
+            rxq->rx_segs++;
 
-        if (unlikely(REC_ERR(rec) || !len || len > NKL_RX_SEG)) {
-            rxq->dropped++;
-            rxq->errs++;
-            /* an errored or empty segment kills the frame in progress */
-            nkl_rx_frame_drop(rxq);
-            /* page untouched by the CPU: repost it as-is */
-            if (!nkl_rx_repost(rxq, page_pool_get_dma_addr(pg), slot))
-                nkl_rx_drop_page(rxq, slot);
-            rxq->cq_head++;
-            work++;
-            continue;
-        }
-
-        /* the device wrote this segment; take CPU ownership */
-        dma_sync_single_for_cpu(priv->dev, page_pool_get_dma_addr(pg), len,
-                                DMA_FROM_DEVICE);
-
-        if (!rxq->cur_skb) {
-            /* first segment of the frame becomes the skb head */
-            struct sk_buff *skb = napi_build_skb(page_address(pg),
-                                                 NKL_RX_PAGE_SZ);
-
-            if (likely(skb)) {
-                skb_put(skb, len);
-                /* DIAGNOSTIC (rss_norecycle=1): recycle disabled to bisect
-                 * cross-core napi_pp_put_page wedges seen before the RX
-                 * rings were pinned per queue. */
-                if (!rss_norecycle)
-                    skb_mark_for_recycle(skb);
-                rxq->cur_skb = skb;
-                rxq->cur_nfrag = 0;
-                handed_off = true;
-            } else {
-                rxq->dropped++;
-                nkl_rx_frame_drop(rxq);
+            if (unlikely(((cookie >> 16) & 0x7fff) != (rxq->gen & 0x7fff))) {
+                /* a record the mover still owed from before the last REINIT.
+                 * Its buffer is quarantined and this ring's slot is already
+                 * posted, so there is nothing to hand back and nothing to
+                 * repost: just consume the record. */
+                rxq->stale++;
+                rxq->cq_head++;
+                work++;
+                continue;
             }
-        } else {
-            /* further segments become frags: still zero-copy, and the
-             * pages recycle through the skb's free path */
-            skb_fill_page_desc(rxq->cur_skb, rxq->cur_nfrag++, pg, 0, len);
-            handed_off = true;
-        }
 
-        if (rxq->cur_skb && REC_LAST(rec)) {
-            struct sk_buff *skb = rxq->cur_skb;
+            if (unlikely(rx_drop || rxq->discard)) {
+                rxq->packets++;
+                rxq->bytes += len;
+                nkl_rx_frame_drop(rxq);
+                if (!nkl_rx_repost(rxq,
+                                   page_pool_get_dma_addr(rxq->pages[slot]),
+                                   slot))
+                    nkl_rx_drop_page(rxq, slot);
+                rxq->cq_head++;
+                work++;
+                continue;
+            }
 
-            rxq->cur_skb = NULL;
-            rxq->cur_nfrag = 0;
+            pg = rxq->pages[slot];
 
-            /* The mover folds the frame sum into every completion of the
-             * frame, so the LAST one carries the finished value. A valid
-             * parsed record covers untagged and 802.1Q/802.1ad IPv4/IPv6
-             * without reading packet headers. Other frames retain the
-             * EtherType fallback. */
-            if ((ndev->features & NETIF_F_RXCSUM) && skb->len > ETH_HLEN) {
-                if ((rec[2] & 0x03) == 0x03) {
-                    u16 hw = get_unaligned_le16(rec);
+            if (unlikely(CQE_ERR(hi) || !len || len > NKL_RX_SEG)) {
+                rxq->dropped++;
+                rxq->errs++;
+                /* an errored or empty segment kills the frame in progress */
+                nkl_rx_frame_drop(rxq);
+                /* page untouched by the CPU: repost it as-is */
+                if (!nkl_rx_repost(rxq, page_pool_get_dma_addr(pg), slot))
+                    nkl_rx_drop_page(rxq, slot);
+                rxq->cq_head++;
+                work++;
+                continue;
+            }
 
-                    if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
-                        skb->csum = (__force __wsum)(__sum16)hw;
-                    else
-                        skb->csum = (__force __wsum)(__sum16)swab16(hw);
-                    skb->ip_summed = CHECKSUM_COMPLETE;
+            /* the device wrote this segment; take CPU ownership */
+            dma_sync_single_for_cpu(priv->dev, page_pool_get_dma_addr(pg), len,
+                                    DMA_FROM_DEVICE);
+
+            if (!rxq->cur_skb) {
+                /* first segment of the frame becomes the skb head */
+                struct sk_buff *skb = napi_build_skb(page_address(pg),
+                                                     NKL_RX_PAGE_SZ);
+
+                if (likely(skb)) {
+                    skb_put(skb, len);
+                    /* DIAGNOSTIC (rss_norecycle=1): recycle disabled to bisect
+                     * cross-core napi_pp_put_page wedges seen before the RX
+                     * rings were pinned per queue. */
+                    if (!rss_norecycle)
+                        skb_mark_for_recycle(skb);
+                    rxq->cur_skb = skb;
+                    rxq->cur_nfrag = 0;
+                    handed_off = true;
                 } else {
-                    __be16 proto = ((struct ethhdr *)skb->data)->h_proto;
+                    rxq->dropped++;
+                    nkl_rx_frame_drop(rxq);
+                }
+            } else {
+                /* further segments become frags: still zero-copy, and the
+                 * pages recycle through the skb's free path */
+                skb_fill_page_desc(rxq->cur_skb, rxq->cur_nfrag++, pg, 0, len);
+                handed_off = true;
+            }
 
-                    if (proto == htons(ETH_P_IP) ||
-                        proto == htons(ETH_P_IPV6)) {
-                        if (rec[2] & 0x01) {
-                            u16 hw = get_unaligned_le16(rec);
+            if (rxq->cur_skb && CQE_LAST(hi)) {
+                struct sk_buff *skb = rxq->cur_skb;
+                u8 csum_flags = (u8)(lo >> 16);
+                u16 hw_sum = (u16)(lo & 0xffffULL);
 
-                            if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
-                                skb->csum = (__force __wsum)(__sum16)hw;
-                            else
-                                skb->csum = (__force __wsum)(__sum16)swab16(hw);
-                        } else {
-                            skb->csum = csum_partial(skb->data + ETH_HLEN,
-                                                     skb->len - ETH_HLEN, 0);
-                        }
+                rxq->cur_skb = NULL;
+                rxq->cur_nfrag = 0;
+
+                /* The mover folds the frame sum into every completion of the
+                 * frame, so the LAST one carries the finished value. A valid
+                 * parsed record covers untagged and 802.1Q/802.1ad IPv4/IPv6
+                 * without reading packet headers. Other frames retain the
+                 * EtherType fallback. */
+                if ((ndev->features & NETIF_F_RXCSUM) && skb->len > ETH_HLEN) {
+                    if ((csum_flags & 0x03) == 0x03) {
+                        if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+                            skb->csum = (__force __wsum)(__sum16)hw_sum;
+                        else
+                            skb->csum = (__force __wsum)(__sum16)swab16(hw_sum);
                         skb->ip_summed = CHECKSUM_COMPLETE;
+                    } else {
+                        __be16 proto = ((struct ethhdr *)skb->data)->h_proto;
+
+                        if (proto == htons(ETH_P_IP) ||
+                            proto == htons(ETH_P_IPV6)) {
+                            if (csum_flags & 0x01) {
+                                if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+                                    skb->csum = (__force __wsum)(__sum16)hw_sum;
+                                else
+                                    skb->csum = (__force __wsum)(__sum16)swab16(hw_sum);
+                            } else {
+                                skb->csum = csum_partial(skb->data + ETH_HLEN,
+                                                         skb->len - ETH_HLEN, 0);
+                            }
+                            skb->ip_summed = CHECKSUM_COMPLETE;
+                        }
                     }
                 }
+                skb->protocol = eth_type_trans(skb, ndev);
+                /* account before the handoff: napi_gro_receive() consumes the
+                 * skb (it may merge it into an earlier one and free it), so
+                 * reading skb->len afterwards reported the merged length and
+                 * inflated rx_bytes by the GRO batch factor */
+                rxq->packets++;
+                rxq->bytes += skb->len;
+                napi_gro_receive(&rxq->napi, skb);
             }
-            skb->protocol = eth_type_trans(skb, ndev);
-            /* account before the handoff: napi_gro_receive() consumes the
-             * skb (it may merge it into an earlier one and free it), so
-             * reading skb->len afterwards reported the merged length and
-             * inflated rx_bytes by the GRO batch factor */
-            rxq->packets++;
-            rxq->bytes += skb->len;
-            napi_gro_receive(&rxq->napi, skb);
-        }
 
-        if (handed_off) {
-            /* the segment page belongs to the skb now: the slot needs a
-             * fresh one. NULL marks "not posted" so a later open() tops
-             * up missing slots. */
-            struct page *newpg = page_pool_dev_alloc_pages(rxq->pool);
+            if (handed_off) {
+                /* the segment page belongs to the skb now: the slot needs a
+                 * fresh one. NULL marks "not posted" so a later open() tops
+                 * up missing slots. */
+                struct page *newpg = page_pool_dev_alloc_pages(rxq->pool);
 
-            rxq->pages[slot] = newpg;
-            if (unlikely(!newpg)) {
-                dev_warn_ratelimited(priv->dev, "rx page alloc failed\n");
-            } else if (!nkl_rx_repost(rxq,
-                                      page_pool_get_dma_addr(newpg), slot)) {
+                rxq->pages[slot] = newpg;
+                if (unlikely(!newpg)) {
+                    dev_warn_ratelimited(priv->dev, "rx page alloc failed\n");
+                } else if (!nkl_rx_repost(rxq,
+                                          page_pool_get_dma_addr(newpg), slot)) {
+                    nkl_rx_drop_page(rxq, slot);
+                }
+            } else if (!nkl_rx_repost(rxq, page_pool_get_dma_addr(pg), slot)) {
                 nkl_rx_drop_page(rxq, slot);
             }
-        } else if (!nkl_rx_repost(rxq, page_pool_get_dma_addr(pg), slot)) {
-            nkl_rx_drop_page(rxq, slot);
-        }
 
-        rxq->cq_head++;
-        work++;
+            rxq->cq_head++;
+            work++;
+        }
     }
 
     if (rxq->sq_tail != tail0) {
@@ -907,8 +970,12 @@ static int nkl_tx_poll(struct napi_struct *napi, int budget)
     struct nkl_txq *txq = container_of(napi, struct nkl_txq, napi);
 
     nkl_tx_complete(txq, budget);
-    napi_complete_done(napi, 0);
-    enable_irq(txq->irq);
+    /* Respect napi_complete_done()'s return value: when napi_defer_hard_irqs
+     * + gro_flush_timeout is active, it returns false and re-arms the NAPI
+     * timer while keeping the hard IRQ masked; unmasking unconditionally
+     * would break deferral and risk an imbalanced enable_irq(). */
+    if (napi_complete_done(napi, 0))
+        enable_irq(txq->irq);
     return 0;
 }
 
@@ -917,12 +984,11 @@ static int nkl_rx_napi_poll(struct napi_struct *napi, int budget)
     struct nkl_rxq *rxq = container_of(napi, struct nkl_rxq, napi);
     int work = nkl_rx_poll(rxq, budget);
 
-    if (work < budget) {
-        napi_complete_done(napi, work);
-        /* unmask: a completion posted after the last drain re-raises
-         * the level line (GIC pending latches while masked) */
+    /* Unmask only when napi_complete_done() returns true (hard IRQ deferral
+     * keeps the line masked across timer-driven polls; once unmasked, a
+     * completion posted after the last drain re-raises the level line). */
+    if (work < budget && napi_complete_done(napi, work))
         enable_irq(rxq->irq);
-    }
     return work;
 }
 
@@ -987,19 +1053,13 @@ static void nkl_poll_controller(struct net_device *ndev)
 
 /* ---- TX gather ----
  * One frame = up to NKL_TX_MAX_SEG descriptors, one per contiguous piece of
- * the skb (linear head + frags). A piece whose address is 128B aligned is
- * mapped in place; anything else is copied into that slot's bounce buffer.
- * The mover reads 128B ops from each record's base, so the alignment is a
- * hard requirement of the record contract. */
-#define NKL_TX_MAX_SEG 8
+ * the skb (linear head + paged frags). The TX mover accepts arbitrary 1-byte
+ * host alignment and slices reads at 128B boundaries, so every piece maps
+ * straight to DMA in place with no bounce-prefix splitting. */
 
-/* Room for one more SQ record at `cursor`. The gather path posts up to two
- * records per skb piece (a bounce prefix plus an in-place chunk) and more
- * when a piece spans pages, so the caller's "nseg <= room" pre-check is not
- * a bound on what gets written: with SG/GSO skbs it let the loop write past
- * sq_tail into slots that were still in flight, clobbering their seg_dma /
- * skb / seg_last bookkeeping. The completion path then unmapped whatever
- * those slots held, which hard-locked the board under an iperf3 run. */
+/* Defensive per-descriptor room check at `cursor`. With 1 descriptor per skb
+ * piece, the caller's `nseg <= room` pre-check is an exact bound, and this
+ * guard guarantees we can never overwrite an in-flight slot. */
 static inline bool nkl_tx_room(struct nkl_txq *txq, u32 cursor)
 {
     return (cursor - READ_ONCE(txq->cq_head)) < NKL_RING;
@@ -1034,125 +1094,86 @@ static inline void nkl_tx_commit(struct nkl_nic *priv,
         nkl_wr(priv, win + Q_SQ_TAIL, cursor);
         txq->sq_tail_hw = cursor;
     }
+
+    /* Proactively stop the subqueue before the next packet can run out of
+     * descriptors (avoiding NETDEV_TX_BUSY qdisc requeues). */
+    if (unlikely((cursor - READ_ONCE(txq->cq_head)) >
+                 NKL_RING - NKL_TX_MAX_SEG)) {
+        netif_stop_subqueue(priv->ndev, txq - priv->txq);
+        WRITE_ONCE(txq->ring_stopped, true);
+        smp_mb();
+        if (READ_ONCE(txq->sq_tail) - READ_ONCE(txq->cq_head) <=
+            NKL_RING - NKL_TX_WAKE_THRESH) {
+            WRITE_ONCE(txq->ring_stopped, false);
+            netif_wake_subqueue(priv->ndev, txq - priv->txq);
+        }
+    }
 }
 
 static netdev_tx_t nkl_tx_gather(struct sk_buff *skb, struct net_device *ndev,
-                                 struct nkl_txq *txq, u32 win,
-                                 unsigned int nseg)
+                                 struct nkl_txq *txq, u32 win)
 {
     struct nkl_nic *priv = netdev_priv(ndev);
     u32 cursor = txq->sq_tail;
     unsigned int used = 0;      /* descriptors written */
-    bool csum_needed = skb->ip_summed == CHECKSUM_PARTIAL;
-    unsigned int i;
+    unsigned int headlen, nr_frags, nseg, i;
 
-    if (csum_needed && !nkl_tx_csum_hw(skb)) {
-        /* Only offsets outside the descriptor ABI need software help. */
+    if (skb->ip_summed == CHECKSUM_PARTIAL && !nkl_tx_csum_hw(skb)) {
+        /* Only offsets outside the descriptor ABI need software help.
+         * Note skb_checksum_help() may linearize the skb, so compute
+         * headlen/nr_frags/nseg afterwards. */
         if (skb_checksum_help(skb))
             return NETDEV_TX_BUSY;   /* caller falls back */
     }
 
-    /* Every piece is walked in chunks that are both 128B aligned (the
-     * record contract) and confined to one physical page: dma_map_single
-     * needs a physically contiguous range, and skb data routinely spans
-     * pages. The unaligned head of each chunk (<=127B) is copied into
-     * that slot's bounce buffer; the aligned rest is mapped in place. A 9K
-     * frame copies a few hundred bytes instead of the whole frame. */
-    for (i = 0; i < nseg; i++) {
-        u8 *va;
-        unsigned int len;
-
-        if (i == 0 && skb_headlen(skb)) {
-            va = skb->data;
-            len = skb_headlen(skb);
-        } else {
-            unsigned int f = i - (skb_headlen(skb) ? 1 : 0);
-            const skb_frag_t *frag = &skb_shinfo(skb)->frags[f];
-
-            va = skb_frag_address(frag);
-            len = skb_frag_size(frag);
-        }
-
-        while (len) {
-            unsigned int prefix, chunk;
-            u32 slot;
-            dma_addr_t dma;
-
-            {
-                unsigned int off = (unsigned long)va & (PAGE_SIZE - 1);
-
-                /* bytes up to the next 128B boundary */
-                prefix = min_t(unsigned int, (128 - (off & 127)) & 127, len);
-                chunk = 0;
-                if (len > prefix) {
-                    /* The mapped chunk starts at the *aligned* address, so
-                     * the page room has to be measured from there: taking
-                     * it from the pre-split address lets the chunk cross
-                     * into the next physical page, and dma_map_single would
-                     * then hand the PL a range that is not physically
-                     * contiguous. The sim cannot see this (its RAM has no
-                     * physical layout); hardware reads garbage. */
-                    unsigned int a_off = (off + prefix) & (PAGE_SIZE - 1);
-
-                    chunk = min(len - prefix, PAGE_SIZE - a_off);
-                }
-            }
-
-            if (prefix) {
-                u8 *dst;
-
-                if (used == NKL_TX_MAX_SEG || !nkl_tx_room(txq, cursor))
-                    goto abort;
-                slot = cursor & (NKL_RING - 1);
-                dst = txq->bufs[slot].va;
-                memcpy(dst, va, prefix);
-                nkl_buf_sync_dev(priv, &txq->bufs[slot], prefix);
-                txq->seg_dma[slot] = 0;
-                txq->seg_len[slot] = prefix;
-                txq->skb[slot] = NULL;
-                txq->seg_last[slot] = false;
-                nkl_tx_desc(txq, cursor, txq->bufs[slot].dma, prefix, slot,
-                            true, skb, used == 0);
-                cursor++;
-                used++;
-                va += prefix;
-                len -= prefix;
-            }
-
-            if (chunk) {
-                if (used == NKL_TX_MAX_SEG || !nkl_tx_room(txq, cursor))
-                    goto abort;
-                slot = cursor & (NKL_RING - 1);
-                dma = dma_map_single(priv->dev, va, chunk, DMA_TO_DEVICE);
-                if (dma_mapping_error(priv->dev, dma))
-                    goto abort;
-                txq->seg_dma[slot] = dma;
-                txq->seg_len[slot] = chunk;
-                txq->skb[slot] = NULL;
-                txq->seg_last[slot] = false;
-                nkl_tx_desc(txq, cursor, dma, chunk, slot, true,
-                            skb, used == 0);
-                cursor++;
-                used++;
-                va += chunk;
-                len -= chunk;
-            }
-        }
-    }
-
-    if (unlikely(!used))
+    headlen = skb_headlen(skb);
+    nr_frags = skb_shinfo(skb)->nr_frags;
+    nseg = (headlen ? 1 : 0) + nr_frags;
+    if (unlikely(!nseg || nseg > NKL_TX_MAX_SEG))
         return NETDEV_TX_BUSY;
 
-    /* the last descriptor carries the frame end and owns the skb */
-    txq->seg_last[(cursor - 1) & (NKL_RING - 1)] = true;
-    txq->skb[(cursor - 1) & (NKL_RING - 1)] = skb;
-    /* rewrite the final record without MORE */
-    nkl_tx_desc(txq, cursor - 1,
-                txq->seg_dma[(cursor - 1) & (NKL_RING - 1)] ?
-                txq->seg_dma[(cursor - 1) & (NKL_RING - 1)] :
-                txq->bufs[(cursor - 1) & (NKL_RING - 1)].dma,
-                txq->seg_len[(cursor - 1) & (NKL_RING - 1)],
-                (cursor - 1) & (NKL_RING - 1), false, skb, used == 1);
+    /* Map each physically contiguous piece directly: skb->data via
+     * dma_map_single() and each paged frag via skb_frag_dma_map(). Hardware
+     * slices every segment at 128B boundaries, so a contiguous piece that
+     * crosses a 4 KiB boundary never violates AXI 4 KiB burst rules. */
+    for (i = 0; i < nseg; i++) {
+        u32 slot;
+        unsigned int len;
+        dma_addr_t dma;
+        u8 map_type;
+        bool last = (i + 1 == nseg);
+
+        if (unlikely(!nkl_tx_room(txq, cursor)))
+            goto abort;
+
+        if (i == 0 && headlen) {
+            len = headlen;
+            dma = dma_map_single(priv->dev, skb->data, len, DMA_TO_DEVICE);
+            map_type = NKL_TX_MAP_SINGLE;
+        } else {
+            unsigned int f = i - (headlen ? 1 : 0);
+            const skb_frag_t *frag = &skb_shinfo(skb)->frags[f];
+
+            len = skb_frag_size(frag);
+            if (unlikely(!len))
+                goto abort;
+            dma = skb_frag_dma_map(priv->dev, frag, 0, len, DMA_TO_DEVICE);
+            map_type = NKL_TX_MAP_PAGE;
+        }
+
+        if (dma_mapping_error(priv->dev, dma))
+            goto abort;
+
+        slot = cursor & (NKL_RING - 1);
+        txq->seg_dma[slot] = dma;
+        txq->seg_map_type[slot] = map_type;
+        txq->seg_len[slot] = len;
+        txq->seg_last[slot] = last;
+        txq->skb[slot] = last ? skb : NULL;
+        nkl_tx_desc(txq, cursor, dma, len, slot, !last, skb, i == 0);
+        cursor++;
+        used++;
+    }
 
     nkl_tx_commit(priv, txq, win,
                   netdev_get_tx_queue(ndev, txq - priv->txq),
@@ -1164,11 +1185,8 @@ abort:
     while (used) {
         u32 slot = (cursor - used) & (NKL_RING - 1);
 
-        if (txq->seg_dma[slot]) {
-            dma_unmap_single(priv->dev, txq->seg_dma[slot],
-                             txq->seg_len[slot], DMA_TO_DEVICE);
-            txq->seg_dma[slot] = 0;
-        }
+        nkl_tx_unmap_slot(priv, txq, slot);
+        txq->seg_len[slot] = 0;
         txq->seg_last[slot] = false;
         txq->skb[slot] = NULL;
         used--;
@@ -1202,20 +1220,20 @@ static netdev_tx_t nkl_start_xmit(struct sk_buff *skb,
     if (((unsigned long)skb->data & 127) == 0)
         txq->tx_aligned++;
 
-    /* gather: one descriptor per contiguous piece, in place where the
-     * piece is 128B aligned. Short frames (< tx_gather_min, e.g. 1500B
-     * MTU) bypass gather and take one bounce record: gather otherwise
-     * splits unaligned GSO segments into 3-4 descriptors per frame,
-     * shrinking the effective 256-slot ring and saturating ksoftirqd. */
+    /* gather: one descriptor per contiguous skb piece, mapped in place at
+     * arbitrary 1-byte alignment (exact 1:1 descriptor bound). Tiny frames
+     * (< tx_gather_min, default 256 B) stay on the single-descriptor bounce
+     * copy to avoid per-packet dma_map/unmap overhead. */
     {
         unsigned int nseg = (skb_headlen(skb) ? 1 : 0) +
                             skb_shinfo(skb)->nr_frags;
         u32 room = NKL_RING - (READ_ONCE(txq->sq_tail) -
                                READ_ONCE(txq->cq_head));
 
-        if (tx_gather && skb->len >= tx_gather_min && nseg >= 1 &&
+        if (tx_gather && skb->len >= tx_gather_min &&
+            !skb_has_frag_list(skb) && nseg >= 1 &&
             nseg <= NKL_TX_MAX_SEG && nseg <= room) {
-            netdev_tx_t rc = nkl_tx_gather(skb, ndev, txq, win, nseg);
+            netdev_tx_t rc = nkl_tx_gather(skb, ndev, txq, win);
 
             if (rc == NETDEV_TX_OK)
                 return rc;
@@ -1260,6 +1278,7 @@ static netdev_tx_t nkl_start_xmit(struct sk_buff *skb,
 
     txq->skb[slot] = skb;
     txq->seg_dma[slot] = 0;
+    txq->seg_map_type[slot] = NKL_TX_MAP_NONE;
     txq->seg_len[slot] = skb->len;
     txq->seg_last[slot] = true;
 
@@ -1486,6 +1505,9 @@ static bool nkl_recover_tx(struct nkl_nic *priv)
         netdev_tx_reset_queue(netdev_get_tx_queue(priv->ndev, q));
         nkl_prog_txq(priv, q);
         for (i = 0; i < NKL_RING; i++) {
+            nkl_tx_unmap_slot(priv, txq, i);
+            txq->seg_len[i] = 0;
+            txq->seg_last[i] = false;
             if (txq->skb[i]) {
                 dev_kfree_skb_any(txq->skb[i]);
                 txq->skb[i] = NULL;
@@ -2318,10 +2340,15 @@ static int nkl_stop(struct net_device *ndev)
     }
 
     for (q = 0; q < NKL_NTXQ; q++) {
+        struct nkl_txq *txq = &priv->txq[q];
+
         for (i = 0; i < NKL_RING; i++) {
-            if (priv->txq[q].skb[i]) {
-                dev_kfree_skb_any(priv->txq[q].skb[i]);
-                priv->txq[q].skb[i] = NULL;
+            nkl_tx_unmap_slot(priv, txq, i);
+            txq->seg_len[i] = 0;
+            txq->seg_last[i] = false;
+            if (txq->skb[i]) {
+                dev_kfree_skb_any(txq->skb[i]);
+                txq->skb[i] = NULL;
             }
         }
     }
@@ -2964,10 +2991,14 @@ static int nkl_nic_probe(struct platform_device *pdev)
                                     GFP_KERNEL);
         txq->seg_len = devm_kcalloc(dev, NKL_RING, sizeof(*txq->seg_len),
                                     GFP_KERNEL);
+        txq->seg_map_type = devm_kcalloc(dev, NKL_RING,
+                                         sizeof(*txq->seg_map_type),
+                                         GFP_KERNEL);
         txq->seg_last = devm_kcalloc(dev, NKL_RING, sizeof(*txq->seg_last),
                                      GFP_KERNEL);
         if (!txq->sq || !txq->cq || !txq->bufs || !txq->skb ||
-            !txq->seg_dma || !txq->seg_len || !txq->seg_last) {
+            !txq->seg_dma || !txq->seg_len || !txq->seg_map_type ||
+            !txq->seg_last) {
             ret = -ENOMEM;
             goto out_free;
         }
@@ -3104,6 +3135,11 @@ static int nkl_nic_probe(struct platform_device *pdev)
         priv->rxq[q].stall_jiffies = jiffies;
     }
     ndev->watchdog_timeo = msecs_to_jiffies(1000);
+    /* Default NAPI hard-IRQ deferral (20 us flush window, 2 deferred polls);
+     * remains runtime-tunable via /sys/class/net/<dev>/{gro_flush_timeout,
+     * napi_defer_hard_irqs}. */
+    ndev->gro_flush_timeout = 20000;
+    ndev->napi_defer_hard_irqs = 2;
     nkl_global = priv;                /* module-param manual trigger */
     mutex_init(&priv->sfp_lock);
 

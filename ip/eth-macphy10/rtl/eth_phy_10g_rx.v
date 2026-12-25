@@ -80,7 +80,9 @@ module eth_phy_10g_rx #
     /*
      * Configuration
      */
-    input  wire                  cfg_rx_prbs31_enable
+    input  wire                  cfg_rx_prbs31_enable,
+    input  wire                  cfg_rx_tp_enable,
+    input  wire                  cfg_tp_data_sel
 );
 
 // bus width assertions
@@ -132,7 +134,9 @@ eth_phy_10g_rx_if_inst (
     .rx_ber_count(rx_ber_count),
     .rx_ber_bad_sh(rx_ber_bad_sh),
     .rx_status(rx_status),
-    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable)
+    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable),
+    .cfg_rx_tp_enable(cfg_rx_tp_enable),
+    .cfg_tp_data_sel(cfg_tp_data_sel)
 );
 
 xgmii_baser_dec_64 #(

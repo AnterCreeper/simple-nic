@@ -28,8 +28,12 @@ host DDR ──axi_dma_engine──> nic_tx_mover ──> ebuf ══CDC══> 
 host DDR <──axi_dma_engine── nic_rx_mover <── ibuf <══CDC══ mac10/phy10 <── GT <── SFP+
 ```
 
-- TX: SQ0 record → 128 B block reads → `ebuf` (sealed frames) → `mac10`.
-- RX: `ibuf` frame + SQ1 free buffer → host writes → CQ1 completion.
+- TX: SQ0 record → 128 B-bounded DMA reads → `ebuf` (sealed frames) → `mac10`.
+- RX: `ibuf` frame + SQ1 free buffer → `nic_rx_mover` host writes (up to
+  1024 B write ops sliced at 1 KiB boundaries, never crossing 4 KiB, with
+  decoupled `BRESP` completion gating that eliminates the inter-frame
+  `FSM_RSPS` stall while preserving flag-after-data ordering) → CQ1
+  completion.
 - Both buffers run 128b @ 100 MHz on the host side and 64b @ 156.25 MHz on
   the MAC side, behind their built-in `stream-async-fifo` + gearbox
   (`156.25 × 64 ≤ 100 × 128`). Packet data crosses a clock boundary exactly
@@ -52,28 +56,32 @@ Each direction is one `nkl_queue_pair` carrying `NQ=4` queues:
   queues, `qirq[7:4]` RX queues, wired to `pl_ps_irq0` = GIC SPI 121+c.
 - Shadow publishing is watermark (`RING_DEPTH/SHADOW_WM_DIV`) or idle
   (`IDLE_FLUSH` cycles without activity on that queue). TX uses
-  `IDLE_FLUSH=12800` (128 µs) to batch interrupts; RX keeps the asset
-  default 64, because completion latency is inside the buffer-turnaround
-  loop (completion latency is inside the RX buffer-turnaround loop).
+  `IDLE_FLUSH=12800` (128 µs) to batch interrupts; RX uses
+  `CQ_IDLE_FLUSH_RX=800` (8 µs, up from 64 / 0.64 µs) to coalesce burst
+  interrupts while keeping completion latency bounded inside the
+  buffer-turnaround loop.
 
 ## DMA engine
 
 `axi_dma_engine` v5 is the `dma-core` library composed with AXI4 bindings.
 It owns burst splitting (4 KB, 256-beat cap), per-port tags, and sticky
-error reporting. Three read ports serve TX SQ fetch, the TX mover, and RX SQ
-fetch; five write ports serve TX/RX SQ shadow writebacks, TX/RX CQ
-completions, and the RX mover. It connects directly to `S_AXI_HP0_FPD`
-(128-bit, no SmartConnect).
+error reporting, configured with `WR_RSP_DEPTH=16` and `BURST_OUT=16` to
+keep write responses and outstanding bursts pipelined. Three read ports
+serve TX SQ fetch, the TX mover, and RX SQ fetch; five write ports serve
+TX/RX SQ shadow writebacks, TX/RX CQ completions, and the RX mover. It
+connects directly to `S_AXI_HP0_FPD` (128-bit, no SmartConnect).
 
 ## Packet records (16 B, little-endian)
 
-- TX SQ: `[63:0]` host address (128 B aligned), `[77:64]` length
-  (`1..9000`), `[78]` MORE (gather segment), `[79]` checksum enable,
-  `[87:80]` checksum start, `[95:88]` checksum-field offset, `[127:96]`
-  cookie (driver uses `cookie & (ring-1)` as the slot). Checksum metadata
-  is present only on the first gather segment; all later segments keep
-  `[95:79]` zero. Hardware rejects an enabled checksum when
-  `start + offset + 2` exceeds the finalized frame length.
+- TX SQ: `[63:0]` host address (arbitrary 1-byte alignment; the TX mover
+  slices DMA reads at 128 B boundaries and packs leading/trailing masked
+  bytes), `[77:64]` length (`1..9000`), `[78]` MORE (gather segment),
+  `[79]` checksum enable, `[87:80]` checksum start, `[95:88]`
+  checksum-field offset, `[127:96]` cookie (driver uses `cookie & (ring-1)`
+  as the slot). Checksum metadata is present only on the first gather
+  segment; all later segments keep `[95:79]` zero. Hardware rejects an
+  enabled checksum when `start + offset + 2` exceeds the finalized frame
+  length.
 - RX SQ: `[63:0]` buffer address (128 B aligned), `[77:64]` capacity
   (0 = any), `[127:96]` cookie (driver: `(gen & 0x7fff) << 16 | slot`;
   bit 31 is reserved for the AXI-probe cookie).
@@ -101,9 +109,9 @@ requires it.
 |---|---|---|---|
 | `axil-regmap` | `shell` (`clk`), `macphy10_top.regs` (`mac_clk`) | 5 pages / 158 rows; 4 pages / 72 rows | sim + register reads |
 | `i2c-host` | `core` | 100 kHz, `FIFO_DEPTH=16`, `SPIKE_FILTER=8` | EEPROM dump on board |
-| `axi-dma-engine` v5 (+ `dma-core`) | `dma_eng` | 128-bit AXI4, `N_RD=3`, `N_WR=5`, `TAGS=32`, `RTAG_W=16`, `MAX_REQ=1024`, `RD_OP_SLOTS=32`, `CREDIT_WIN=256` | sim + traffic |
-| `pcie-sq-engine` / `pcie-cq-engine` | `u_qp_tx`, `u_qp_rx` (`nkl_queue_pair`) | `NQ=4` per direction; TX ring 256 / `IDLE_FLUSH=12800`, RX ring 512 / `IDLE_FLUSH=64` | sim + traffic |
+| `axi-dma-engine` v5 (+ `dma-core`) | `dma_eng` | 128-bit AXI4, `N_RD=3`, `N_WR=5`, `TAGS=32`, `RTAG_W=16`, `MAX_REQ=1024`, `RD_OP_SLOTS=32`, `WR_RSP_DEPTH=16`, `BURST_OUT=16`, `CREDIT_WIN=256` | sim + traffic |
+| `pcie-sq-engine` / `pcie-cq-engine` | `u_qp_tx`, `u_qp_rx` (`nkl_queue_pair`) | `NQ=4` per direction; TX ring 256 / `IDLE_FLUSH=12800`, RX ring 512 / `CQ_IDLE_FLUSH_RX=800` (8 µs) | sim + traffic |
 | `eth-ebuf` / `eth-ibuf` | `ebuf`, `ibuf` | 256 × 8 × 128b = 32 KiB each, 9000 B max frame, built-in 64b MAC CDC + gearbox; one 2-byte ordered TX replacement rule; 50 B RX header extraction | sim + traffic |
-| `eth-if10` + `eth-macphy10` | `macphy` (`mac10` + `phy10` + `pma10_us_gt` + `macphy10_rx_cdc`) | 10G MAC, 10GBASE-R PCS, GTH PMA | sim + 10G link |
+| `eth-if10` + `eth-macphy10` | `macphy` (`mac10` + `phy10` + `pma10_us_gt` + `macphy10_rx_cdc`) | 10G MAC (`tx_err` sideband wired to `0`), 10GBASE-R PCS (IEEE 802.3 test patterns), GTH PMA | sim + 10G link |
 | `stream-sync-fifo` | record FIFOs (`nkl_fifo_*`, `pcie_sq_rec_fifo`) | generated FWFT macros, `shift` for the SQ record FIFO | sim + traffic |
 | `stream-async-fifo` | `nic_{tx,rx}_mac_cdc`, `axil_cdc_fifo` | FF-backed CDC, depth 8 × 145/146b and depth 4 × 36b | sim + traffic |

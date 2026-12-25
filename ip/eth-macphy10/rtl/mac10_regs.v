@@ -60,6 +60,7 @@ module mac10_regs (
     input  wire [63:0]  tx_axis_tdata,
     input  wire [7:0]   tx_axis_tkeep,
     input  wire         tx_axis_tlast,
+    input  wire         tx_err,
     input  wire         tx_axis_tvalid,
     output wire         tx_axis_tready,
 
@@ -95,6 +96,7 @@ module mac10_regs (
         .tx_axis_tvalid        (tx_axis_tvalid),
         .tx_axis_tready        (tx_axis_tready),
         .tx_axis_tlast         (tx_axis_tlast),
+        .tx_err                (tx_err),
         .rx_axis_tdata         (rx_axis_tdata),
         .rx_axis_tkeep         (rx_axis_tkeep),
         .rx_axis_tvalid        (rx_axis_tvalid),

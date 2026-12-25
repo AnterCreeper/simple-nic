@@ -76,10 +76,10 @@
     "eth-if10": {
       "files": {
         "rtl/macphy10_rx_cdc.sv": "20dc813703fca12647b1cbf14a468a16210b995bd64070bb8118edf668de736a",
-        "rtl/macphy10_top.sv": "e2f7d83b76528d8204d58a139a7f26e926c2e0398428ceab1499ed453010e3f3"
+        "rtl/macphy10_top.sv": "a0b1472a21554a7bc74b1cb0ae04b9860cd9d17a14f27482868571943c8cdba3"
       },
       "upstream_asset": "assets/eth-if10",
-      "upstream_commit": "7fbab4ca0665705f3bebfea8f82832f51f48207b",
+      "upstream_commit": "09eae3e6da885c95a827efc88a927e6f77524b31",
       "upstream_dirty": []
     },
     "eth-macphy10": {
@@ -91,25 +91,25 @@
         "rtl/axis_xgmii_tx_64.v": "289ff45586faa235904e1105b02a52c04d9024df281da40373566332a63f9506",
         "rtl/eth_mac_10g.v": "bcc21bf95ef53be1f5c363d1e03368c1b99bfe520273a5c576f7024cd13ac310",
         "rtl/eth_mac_phy_10g.v": "aec69dea924f19f0279dfed1070ca0bd092d424e5a7d6983a60c41ce9d5f638e",
-        "rtl/eth_mac_phy_10g_rx.v": "be594605bdb2ecc67de0eaa1fabb38f8f81125e66cfff56626085d33acf0ad39",
-        "rtl/eth_mac_phy_10g_tx.v": "60dd2d7bea5389ff89957940250c15752ebc0825f3434b7fbe4f9ad0ff60ba15",
-        "rtl/eth_phy_10g.v": "a4a21cb79f9f6ff8f8225a298e02527d7fa8e05b841f52ed2f9451b0833ebf7e",
-        "rtl/eth_phy_10g_rx.v": "5d1517b89a38806d770b29140e5bda1939c4262e7640c423664d6dcbd8a1656a",
+        "rtl/eth_mac_phy_10g_rx.v": "7d92fe97773ad7bfd902aaaa401885d6cb1a4ebeb2b2c7fb3310bc1743d81c55",
+        "rtl/eth_mac_phy_10g_tx.v": "420b4745a9992e130ff2b51ad08b9efd8fba88982225485d75184913302f6cef",
+        "rtl/eth_phy_10g.v": "3280064ece81ec66fd8dbfd6229bd0532d163a3c1ab5e23b2944d748583c30bb",
+        "rtl/eth_phy_10g_rx.v": "eb67feb5de32b8ac677b1bb29923ab4494912561afc321df970e6b635a576efc",
         "rtl/eth_phy_10g_rx_ber_mon.v": "ced2d87674ba5f2338125cb0e98895639fc3ad6070d6663606aec4a16d6c11ce",
         "rtl/eth_phy_10g_rx_frame_sync.v": "6bdf55011c55cd96c10aa462e8dbb6c77a1aa8ddef602cb8bc551e2f2b9491e5",
-        "rtl/eth_phy_10g_rx_if.v": "e353542771ce7a92f41c3d06c0e30982b4430a5eca7be4cb40c1d0701640a704",
+        "rtl/eth_phy_10g_rx_if.v": "4accb66210e37fdde2e8fdcb02bd8e393658bd1be6b8cd01e171fd5dd721e537",
         "rtl/eth_phy_10g_rx_watchdog.v": "d7ca2d1ee86841094b291764ccf2d0c832b36ff61a188935c3a9b0723ae93d5e",
-        "rtl/eth_phy_10g_tx.v": "3ccc7a6dd0c23bd94ca9ab8f603408e823cc000f4429013deeb9b9714c0f7769",
-        "rtl/eth_phy_10g_tx_if.v": "eb7b22ac57abbc4ee887ac945ac66507aeda06417c7dd188cd8e7a5e713f3ac4",
+        "rtl/eth_phy_10g_tx.v": "6cf5bd5af48e6098548e6e69ab9dd2f2ce041e7064d247cd0e243d97bc2a1436",
+        "rtl/eth_phy_10g_tx_if.v": "e652eca4a8c168fb536d4696a8927d75245df62d959e07af46be69f8cd7e1a8e",
         "rtl/lfsr.v": "5502c8203b0dfc7246c1a2de93e60c199ded3c1d7840b106350d714f72a9a079",
-        "rtl/mac10.v": "87dc8dfe6f3c53e03bd428d2d0a806b4c88c244f90785bcf5441d99e9b753710",
-        "rtl/mac10_regs.v": "4e7bfc7ef125e1449770dca45edafa022e444107ca1ddc6377a2ef4426ab5225",
+        "rtl/mac10.v": "11710349496223a300c3ccd1b4747d857f77d8b055f06faa3785ac72023d9613",
+        "rtl/mac10_regs.v": "285f0f40a9d35980040e97c7100e7dc0c719a44725086f205dd22f2e5f32a098",
         "rtl/mac_ctrl_rx.v": "b5c0eda334c078518adb5fb7db324ae966ebddba0031bc91cedd32b831137fb1",
         "rtl/mac_ctrl_tx.v": "48202a9a8f4b4e9688a4a0eac9dfe7492825be9f1f54a77590008db851b391c1",
         "rtl/mac_pause_ctrl_rx.v": "4b8d5d985fe5e7d3ec28f0c70a8c212fb7b3df6548cbf4dcaac2473a23b24a57",
         "rtl/mac_pause_ctrl_tx.v": "c5de52ceae4cf7c048262132191b1e4c366deca15d931e4703f6a05eff789c5a",
-        "rtl/phy10.v": "9ec24ee6adcf21e512586edb64a1c26ee74da55c0af362eb1a29eb8cce1b312f",
-        "rtl/phy10_regs.v": "357bc5d9c2459861f6f87d6e96ad474a599d7280ffee7cfa0ac265f6632ed4be",
+        "rtl/phy10.v": "781d5bb4f6b9a396eacd098ce4b243bb2c31c3c76c9a21d891d08a01848fb721",
+        "rtl/phy10_regs.v": "47ec2f0003f534ee6e03788e66b9c744f58958a693951c183dc6a57fd676461e",
         "rtl/pma/pma10_us_gt.v": "0271beb560eded9e87c2cfd31ccfb416440f9952f0761a073eceb2e0d2d57629",
         "rtl/pma/us_gth/gt_10ge.tcl": "b029a5012516de3649def6bfa1dfc4a0cb5ac96f29ff2a7c9c906814b1ccacc9",
         "rtl/xgmii_baser_dec_64.v": "f65a860e7d38e6ca77a90dcb98718a6ee50d5ebfe55b262320c6d9f78e481eb6",
@@ -117,7 +117,7 @@
         "sim/pma10_us_gt_stub.v": "95a304aceb43a6043c0e1e9d96a01aa2c672ce9de740e3c8d4164edd0312b2c7"
       },
       "upstream_asset": "assets/eth-macphy10",
-      "upstream_commit": "7fbab4ca0665705f3bebfea8f82832f51f48207b",
+      "upstream_commit": "09eae3e6da885c95a827efc88a927e6f77524b31",
       "upstream_dirty": []
     },
     "i2c-host": {

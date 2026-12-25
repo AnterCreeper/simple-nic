@@ -89,7 +89,15 @@ module eth_phy_10g #
      * Configuration
      */
     input  wire                  cfg_tx_prbs31_enable,
-    input  wire                  cfg_rx_prbs31_enable
+    input  wire                  cfg_rx_prbs31_enable,
+    input  wire                  cfg_tx_prbs9_enable,
+    input  wire                  cfg_tx_tp_enable,
+    input  wire                  cfg_rx_tp_enable,
+    input  wire                  cfg_tp_sel,
+    input  wire                  cfg_tx_tp_data_sel,
+    input  wire                  cfg_rx_tp_data_sel,
+    input  wire [57:0]           cfg_tp_seed_a,
+    input  wire [57:0]           cfg_tp_seed_b
 );
 
 eth_phy_10g_rx #(
@@ -121,7 +129,9 @@ eth_phy_10g_rx_inst (
     .rx_ber_count(rx_ber_count),
     .rx_ber_bad_sh(rx_ber_bad_sh),
     .rx_status(rx_status),
-    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable)
+    .cfg_rx_prbs31_enable(cfg_rx_prbs31_enable),
+    .cfg_rx_tp_enable(cfg_rx_tp_enable),
+    .cfg_tp_data_sel(cfg_rx_tp_data_sel)
 );
 
 eth_phy_10g_tx #(
@@ -141,7 +151,13 @@ eth_phy_10g_tx_inst (
     .serdes_tx_data(serdes_tx_data),
     .serdes_tx_hdr(serdes_tx_hdr),
     .tx_bad_block(tx_bad_block),
-    .cfg_tx_prbs31_enable(cfg_tx_prbs31_enable)
+    .cfg_tx_prbs31_enable(cfg_tx_prbs31_enable),
+    .cfg_tx_prbs9_enable(cfg_tx_prbs9_enable),
+    .cfg_tx_tp_enable(cfg_tx_tp_enable),
+    .cfg_tp_sel(cfg_tp_sel),
+    .cfg_tp_data_sel(cfg_tx_tp_data_sel),
+    .cfg_tp_seed_a(cfg_tp_seed_a),
+    .cfg_tp_seed_b(cfg_tp_seed_b)
 );
 
 endmodule

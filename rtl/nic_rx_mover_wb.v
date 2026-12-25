@@ -62,7 +62,7 @@ module nic_rx_mover_wb #
 
     // dma-engine write port (window beats)
     output wire [63:0]  wr_req_addr_o,
-    output wire [7:0]   wr_req_len_o,
+    output wire [10:0]  wr_req_len_o,
     output wire         wr_req_relax_o,
     output wire         wr_req_vld,
     input  wire         wr_req_rdy,
@@ -410,7 +410,7 @@ wire [7:0]  phv_ctag8 = phv_ctag;
 wire [21:0] phv_data  = {phv_len, phv_ctag8};
 
 // ---- core ----
-wire [71:0]  core_req_data;
+wire [74:0]  core_req_data;
 wire         core_req_valid;
 wire         core_req_ready;
 wire [24:0]  core_cmd_data;
@@ -430,9 +430,6 @@ nic_rx_mover_core core (
     ._rec_r_data(buf_out),
     ._rec_r_valid(buf_out_valid),
     ._rec_r_ready(core_rec_ready),
-    ._rsp_r_data({wr_rsp_cause_i, wr_rsp_err_i}),
-    ._rsp_r_valid(wr_rsp_vld),
-    ._rsp_r_ready(wr_rsp_rdy),
     ._sts_r_data(sts),
     ._sts_r_valid(1'b1),
     ._sts_r_ready(),
@@ -447,22 +444,23 @@ nic_rx_mover_core core (
     ._cpl_s_ready(core_cpl_ready)
 );
 
-// ---- wr_req skid: 8-deep FWFT of {len, addr}; a pop also releases the
-// oldest unreleased op (reqs and OP commands pair in issue order) ----
-reg [71:0] req_q [0:7];
+// ---- wr_req skid: 8-deep FWFT of {len[10:0], addr[63:0]}; a pop also
+// releases the oldest unreleased op (reqs and OP commands pair in global
+// issue order across frames) ----
+reg [74:0] req_q [0:7];
 reg [3:0]  req_wp, req_rp;
 wire [3:0] req_occ = req_wp - req_rp;
 wire       req_skid_ok = (req_occ <= 4'd4);
 assign core_req_ready = req_skid_ok;
 wire       req_push = core_req_valid && req_skid_ok;
 wire       req_pop  = (req_occ != 4'd0) && wr_req_rdy;
-wire [71:0] req_head = req_q[req_rp[2:0]];
+wire [74:0] req_head = req_q[req_rp[2:0]];
 assign wr_req_addr_o  = req_head[63:0];
-assign wr_req_len_o   = req_head[71:64];
+assign wr_req_len_o   = req_head[74:64];
 assign wr_req_relax_o = 1'b1;    // data-class write, RO=1 (attr strategy)
 assign wr_req_vld     = (req_occ != 4'd0);
 
-reg [7:0] reqs_accepted;         // per frame; reset at frame start
+reg [7:0] reqs_accepted;         // monotonic across frames (mod 256)
 wire [7:0] reqs_acc_next = reqs_accepted + (req_pop ? 8'd1 : 8'd0);
 
 always @(posedge clk) begin
@@ -479,8 +477,6 @@ always @(posedge clk) begin
             req_rp <= req_rp + 4'd1;
             reqs_accepted <= reqs_accepted + 8'd1;
         end
-        if (frame_start)
-            reqs_accepted <= 8'd0;
     end
 end
 
@@ -515,8 +511,7 @@ end
 reg            frm_active;
 reg            frm_discard;
 reg [13:0]     frm_len;
-reg [7:0]      frm_nops;
-reg [7:0]      ops_retired;
+reg [13:0]     frm_bytes_sent;
 
 // a FRAME command at the head with no frame in flight starts a frame
 // (latches context); the command itself retires immediately for a
@@ -527,15 +522,15 @@ wire frm_drained = frm_active && frm_discard &&
 // A normal frame must stay active until the block gather has fully drained
 // (not just until its data ops retire): the ibuf streams the whole final
 // block, so the last block's padding words keep arriving after the data is
-// consumed. If frm_active dropped at last_op_retire, the next frame_start
-// would reset frm_words_left while that padding is still streaming and
-// capture it as the next frame's leading words (the 16-byte multi-frame
-// shift). Hold frm_active until ops done AND gather drained.
-wire frm_normal_drained = frm_active && !frm_discard &&
-                          (ops_retired == frm_nops) &&
+// consumed. If frm_active dropped before gather drained, the next
+// frame_start would reset frm_words_left while that padding is still
+// streaming and capture it as the next frame's leading words (the 16-byte
+// multi-frame shift). Hold frm_active until all frame bytes are sent AND
+// gather has drained.
+wire frm_normal_drained = frm_active && !frm_discard && !op_active &&
+                          (frm_bytes_sent == frm_len) &&
                           (frm_requested == frm_len) && !gath_active &&
                           !req_valid;
-wire last_op_retire;
 
 // ---- rdat word FIFO: 32 x BUF_BITS FWFT ----
 reg [BUF_BITS-1:0] wq [0:31];
@@ -598,25 +593,31 @@ end
 // ---- current op state ----
 reg        op_active;
 reg        op_req_ok;
-reg [7:0]  op_rem;               // bytes left in the current op
-reg [7:0]  ops_started;          // per frame; reset at frame start
+reg [10:0] op_rem;               // bytes left in the current op (1..1024)
+reg [7:0]  ops_started_tot;      // monotonic across frames (mod 256)
+reg [4:0]  ops_started;          // ops started in current frame (for BRESP gate)
 reg [10:0] frm_words_left;       // frame words not yet captured (the ibuf
                                  // streams the FULL final block; words past
                                  // ceil(frm_len/BUF_BYTES) are dropped)
 
-// full beats are WPBEAT(=2) words; only the frame's final beat can be
-// partial (op boundaries are 128B-aligned, i.e. beat-aligned)
-wire       op_tail = (op_rem < BEAT_BYTES);
-wire [4:0] beat_words = op_tail ? op_rem[7:BUF_LSB] + {4'b0, |op_rem[BUF_LSB-1:0]} :
-                                  WPBEAT[4:0];
-wire [7:0] beat_bytes = op_tail ? op_rem : BEAT_BYTES[7:0];
+localparam [10:0] BEAT_BYTES_U11 = BEAT_BYTES[10:0];
+localparam [7:0]  BEAT_BYTES_U8  = BEAT_BYTES[7:0];
+localparam [4:0]  WPBEAT_U5      = WPBEAT[4:0];
+
+// full beats are WPBEAT words; only a buffer-tail or frame-tail beat can
+// be partial (interior ops are <=1024B and 128B/1KiB-aligned)
+wire       op_tail = (op_rem < BEAT_BYTES_U11);
+wire [4:0] tail_words = {1'b0, op_rem[BUF_LSB +: 4]} +
+                        {4'b0, |op_rem[BUF_LSB-1:0]};
+wire [4:0] beat_words = op_tail ? tail_words : WPBEAT_U5;
+wire [7:0] beat_bytes = op_tail ? op_rem[7:0] : BEAT_BYTES_U8;
 wire       words_avail = (wq_occ >= {1'b0, beat_words});
 wire       beat_vld_w = op_active && op_req_ok && words_avail && !frm_discard;
 wire       beat_fire = beat_vld_w && wr_dat_rdy;
 
 // byte-enable mask: low beat_bytes lanes
 wire [BEAT_BYTES-1:0] beat_mask =
-    ({BEAT_BYTES{1'b1}}) >> (BEAT_BYTES - {1'b0, beat_bytes});
+    ({BEAT_BYTES{1'b1}}) >> (BEAT_BYTES_U8 - beat_bytes);
 
 assign wr_dat_vld    = beat_vld_w;
 generate
@@ -627,7 +628,7 @@ generate
     end
 endgenerate
 assign wr_dat_be_o   = beat_mask;
-assign wr_dat_last_o = (op_rem == beat_bytes);
+assign wr_dat_last_o = (op_rem == {3'b0, beat_bytes});
 
 wire op_done = beat_fire && wr_dat_last_o;
 
@@ -639,8 +640,10 @@ always @(posedge clk) begin
     if (rst) begin
         op_active <= 1'b0;
         op_req_ok <= 1'b0;
-        op_rem <= 8'd0;
-        ops_started <= 8'd0;
+        op_rem <= 11'd0;
+        ops_started_tot <= 8'd0;
+        ops_started <= 5'd0;
+        frm_bytes_sent <= 14'd0;
         wq_wp <= 6'd0;
         wq_rp <= 6'd0;
         frm_words_left <= 11'd0;
@@ -656,34 +659,35 @@ always @(posedge clk) begin
                 end
             end
         end
-        if (frame_start)
-            frm_words_left <= {3'b0, cmd_arg[13:BUF_LSB]} + {10'b0, |cmd_arg[BUF_LSB-1:0]};
-        // op lifecycle
+        if (frame_start) begin
+            frm_words_left <= {3'b0, cmd_arg[13:BUF_LSB]} +
+                              {10'b0, |cmd_arg[BUF_LSB-1:0]};
+            ops_started <= 5'd0;
+            frm_bytes_sent <= 14'd0;
+        end
+        // op lifecycle (global reqs_accepted vs ops_started_tot pairing)
         if (op_start) begin
             op_active <= 1'b1;
-            op_rem <= cmd_arg[7:0];
-            op_req_ok <= (reqs_acc_next > ops_started);
-            ops_started <= ops_started + 8'd1;
+            op_rem <= cmd_arg[10:0];
+            op_req_ok <= (reqs_acc_next != ops_started_tot);
+            ops_started_tot <= ops_started_tot + 8'd1;
+            ops_started <= ops_started + 5'd1;
         end else begin
-            if (op_active && !op_req_ok && (reqs_acc_next >= ops_started))
+            if (op_active && !op_req_ok && (reqs_acc_next == ops_started_tot))
                 op_req_ok <= 1'b1;
             if (op_done)
                 op_active <= 1'b0;
         end
-        if (frame_start)
-            ops_started <= 8'd0;
         // beat consumption
         if (beat_fire) begin
             wq_rp <= wq_rp + {1'b0, beat_words};
-            op_rem <= op_rem - beat_bytes;
+            op_rem <= op_rem - {3'b0, beat_bytes};
+            frm_bytes_sent <= frm_bytes_sent + {6'b0, beat_bytes};
         end
     end
 end
 
 // ---- command retire (FIFO order, each retires exactly once) ----
-assign last_op_retire = cmd_q_vld && cmd_kind == CMD_OP && op_done &&
-                        (ops_retired + 8'd1 == frm_nops);
-
 always @* begin
     cmd_pop = 1'b0;
     if (cmd_q_vld) begin
@@ -703,8 +707,6 @@ always @(posedge clk) begin
         frm_active <= 1'b0;
         frm_discard <= 1'b0;
         frm_len <= 14'd0;
-        frm_nops <= 8'd0;
-        ops_retired <= 8'd0;
         req_ctag <= {CTAG_W{1'b0}};
         misalign <= 1'b0;
         done_seq <= 4'd0;
@@ -713,8 +715,6 @@ always @(posedge clk) begin
             frm_active <= 1'b1;
             frm_discard <= cmd_arg[22];
             frm_len <= cmd_arg[13:0];
-            frm_nops <= {2'b0, cmd_arg[13:7]} + {7'b0, |cmd_arg[6:0]};
-            ops_retired <= 8'd0;
             req_ctag <= cmd_arg[14 +: CTAG_W];
         end
         if (cmd_pop) begin
@@ -725,14 +725,13 @@ always @(posedge clk) begin
                     frm_active <= 1'b0;    // discard drain finished
             end
             CMD_OP: begin
-                ops_retired <= ops_retired + 8'd1;
                 // frm_active is NOT cleared here; see frm_normal_drained
                 // below (must also wait for the block gather to drain)
             end
             default: misalign <= 1'b1;     // MALIGN: sticky
             endcase
         end
-        // normal frame retires only once its data ops are all done AND the
+        // normal frame retires only once all frame bytes are sent AND the
         // block gather has drained (see frm_normal_drained above)
         if (frm_normal_drained)
             frm_active <= 1'b0;
@@ -808,10 +807,118 @@ always @(posedge clk) begin
     end
 end
 
-// ---- cpl skid (1-deep) ----
+// ---- decoupled BRESP completion gate ----
+// rsp_fifo drains axi_dma_engine write responses immediately (32-deep;
+// worst-case single frame <= 23 ops < 32). cpl_pend holds up to 16
+// stamped completions from the core while earlier frames' BRESPs are
+// still in flight; the head completion releases to cpl_q once all
+// need_rsps write responses for its frame have been consumed, propagating
+// the first DMA write error across all scatter segments until LAST=1.
+reg [3:0]  rsp_fifo [0:31];
+reg [5:0]  rsp_wp, rsp_rp;
+wire [5:0] rsp_occ = rsp_wp - rsp_rp;
+assign wr_rsp_rdy = (rsp_occ < 6'd32);
+wire       rsp_push = wr_rsp_vld && wr_rsp_rdy;
+wire [3:0] rsp_head = rsp_fifo[rsp_rp[4:0]];
+wire       rsp_head_err   = rsp_head[0];
+wire [2:0] rsp_head_cause = rsp_head[3:1];
+
+localparam PEND_W = 5 + QID_W + 128;
+reg [PEND_W-1:0] cpl_pend [0:15];
+reg [4:0]        pend_wp, pend_rp;
+wire [4:0]       pend_occ = pend_wp - pend_rp;
+assign core_cpl_ready = (pend_occ < 5'd16);
+wire             pend_push = core_cpl_valid && core_cpl_ready;
+wire             pend_vld  = (pend_occ != 5'd0);
+
+reg cpl_first_r;
+wire [4:0]   pend_need_in = (cpl_first_r && !frm_discard) ? ops_started : 5'd0;
+wire [127:0] cpl_stamped  = {core_cpl_data[127:64], frm_l4_raw,
+                             frm_inner_etype, frm_outer_etype, frm_l4_code,
+                             frm_vlan_present, frm_l3_type, frm_hdr_parsed,
+                             1'b1, frm_csum};
+
+wire [PEND_W-1:0] pend_head = cpl_pend[pend_rp[3:0]];
+wire [127:0]      pend_rec  = pend_head[127:0];
+wire [QID_W-1:0]  pend_qid  = pend_head[128 +: QID_W];
+wire [4:0]        pend_need = pend_head[128 + QID_W +: 5];
+
+reg [4:0] rsp_consumed;
+reg       pend_err_q;
+reg [2:0] pend_cause_q;
+
 reg [127:0] cpl_q;
 reg         cpl_q_vld;
-assign core_cpl_ready = !cpl_q_vld;
+
+wire rsp_pop       = pend_vld && (rsp_consumed < pend_need) && (rsp_occ != 6'd0);
+wire pend_rdy_emit = pend_vld && (rsp_consumed == pend_need);
+wire cpl_q_free    = !cpl_q_vld || cpl_rdy;
+wire pend_pop      = pend_rdy_emit && cpl_q_free;
+
+wire       emit_err   = pend_rec[94] | pend_err_q;
+wire [2:0] emit_cause = pend_rec[94] ? pend_rec[82:80] :
+                        pend_err_q   ? pend_cause_q    :
+                                       pend_rec[82:80];
+wire [127:0] emit_rec = {pend_rec[127:95], emit_err, pend_rec[93:83],
+                         emit_cause, pend_rec[79:0]};
+
+always @(posedge clk) begin
+    if (rst) begin
+        rsp_wp <= 6'd0;
+        rsp_rp <= 6'd0;
+    end else begin
+        if (rsp_push) begin
+            rsp_fifo[rsp_wp[4:0]] <= {wr_rsp_cause_i, wr_rsp_err_i};
+            rsp_wp <= rsp_wp + 6'd1;
+        end
+        if (rsp_pop)
+            rsp_rp <= rsp_rp + 6'd1;
+    end
+end
+
+always @(posedge clk) begin
+    if (rst) begin
+        pend_wp     <= 5'd0;
+        pend_rp     <= 5'd0;
+        cpl_first_r <= 1'b0;
+    end else begin
+        if (frame_start)
+            cpl_first_r <= 1'b1;
+        else if (pend_push)
+            cpl_first_r <= 1'b0;
+        if (pend_push) begin
+            cpl_pend[pend_wp[3:0]] <= {pend_need_in, sel_qid, cpl_stamped};
+            pend_wp <= pend_wp + 5'd1;
+        end
+        if (pend_pop)
+            pend_rp <= pend_rp + 5'd1;
+    end
+end
+
+always @(posedge clk) begin
+    if (rst) begin
+        rsp_consumed <= 5'd0;
+        pend_err_q   <= 1'b0;
+        pend_cause_q <= 3'd0;
+    end else begin
+        if (rsp_pop) begin
+            rsp_consumed <= rsp_consumed + 5'd1;
+            if (rsp_head_err && !pend_err_q) begin
+                pend_err_q   <= 1'b1;
+                pend_cause_q <= rsp_head_cause;
+            end
+        end
+        if (pend_pop) begin
+            rsp_consumed <= 5'd0;
+            if (pend_rec[95]) begin
+                pend_err_q   <= 1'b0;
+                pend_cause_q <= 3'd0;
+            end
+        end
+    end
+end
+
+// ---- cpl skid (1-deep) ----
 assign cpl_vld  = cpl_q_vld;
 assign cpl_data = cpl_q;
 always @(posedge clk) begin
@@ -820,12 +927,9 @@ always @(posedge clk) begin
         cpl_q <= 128'd0;
         cpl_q_qid <= {QID_W{1'b0}};
     end else begin
-        if (core_cpl_valid && core_cpl_ready) begin
-            cpl_q <= {core_cpl_data[127:64], frm_l4_raw,
-                      frm_inner_etype, frm_outer_etype, frm_l4_code,
-                      frm_vlan_present, frm_l3_type, frm_hdr_parsed,
-                      1'b1, frm_csum};
-            cpl_q_qid <= sel_qid;
+        if (pend_pop) begin
+            cpl_q <= emit_rec;
+            cpl_q_qid <= pend_qid;
             cpl_q_vld <= 1'b1;
         end else if (cpl_rdy) begin
             cpl_q_vld <= 1'b0;
@@ -848,7 +952,8 @@ assign flush_cnt = flush_cnt_r;
 // core_rec_ready is the core asking for a free buffer (FSM_BUF): a frame has
 // started and cannot finish without one, so the host must not begin sinking
 // or flushing records while it is high.
-assign busy = frm_active | gath_active | req_valid | core_rec_ready;
+assign busy = frm_active | gath_active | req_valid | core_rec_ready |
+              (pend_occ != 5'd0) | (rsp_occ != 6'd0);
 
 assign idle = !busy && (req_occ == 4'd0) && (cmd_occ == 4'd0) && !cpl_q_vld &&
               (qf_out_vld == {NQ{1'b0}});

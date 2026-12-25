@@ -22,6 +22,9 @@
 //   undefined behavior. The vendored core therefore always sees whole
 //   frames; drained frames do not pulse stat_tx_frame_done, and new
 //   frames are backpressured until the fault clears.
+// - tx_err on the last beat of a frame poisons it on the wire (wired
+//   straight to Forencich tx_axis_tuser; ignored off tlast). Poisoned
+//   frames still pulse stat_tx_frame_done.
 // - rx_err on the last beat of a poisoned frame (mapped from the
 //   Forencich tuser[0] bad-frame marker, plus remote-fault suppression)
 // - stat_tx_busy/stat_rx_busy/stat_tx_fault level flags,
@@ -70,6 +73,7 @@ module mac10 (
     input  wire        tx_axis_tvalid,
     output wire        tx_axis_tready,
     input  wire        tx_axis_tlast,
+    input  wire        tx_err,             // poison frame, last beat
 
     output wire [63:0] rx_axis_tdata,
     output wire [7:0]  rx_axis_tkeep,
@@ -190,7 +194,7 @@ eth_mac_10g #(
     .tx_axis_tvalid(mac_tx_tvalid),
     .tx_axis_tready(mac_tx_tready),
     .tx_axis_tlast(tx_axis_tlast),
-    .tx_axis_tuser(1'b0),
+    .tx_axis_tuser(tx_err),
 
     .rx_axis_tdata(rx_axis_tdata),
     .rx_axis_tkeep(rx_axis_tkeep),

@@ -6,14 +6,23 @@ Current `prebuilt/` bitstream on KR260 (`xck26-sfvc784-2LV-c`, kernel
 `6.8.0-1036-xilinx`):
 
 - Bitstream SHA-256:
-  `11c4887d153fd2026ffd272a539f8e8d9a7081877fa00aa03cd5076db2b0649e`
-- Vivado 2022.2: setup `WNS = +0.108 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
-  `THS = 0` (all clocks; `All user specified timing constraints are met`).
+  `8fa6d0fd080017030cde85c5b28d025253c44aa9c5bf64fda6cedfe3d90e0d3c`
+- Vivado 2022.2: setup `WNS = +0.291 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
+  `THS = 0`, `WPWS = +0.460 ns` (all clocks; `All user specified timing constraints are met`).
 - `ethtool -t` passes; TX/RX checksum offloads enabled; SFP+ EEPROM readable
-  via `ethtool -m`; ICMP 20/20 to peer (0.206 ms avg).
-- Jumbo TCP (`-M 8900 -P4`): **9.54 Gbps TX** (11.1 GiB), **6.99 Gbps RX**
-  (8.14 GiB), with zero TCP/IP checksum errors, MAC RX errors, DMA/SQ errors
-  or RX queue drops.
+  via `ethtool -m`; ICMP 20/20 to peer (0.155 ms avg); 256 MiB bidirectional
+  random TCP MD5 integrity check passes bit-for-bit at both MTU 1500 and
+  MTU 8972 (TX and RX, 64 MiB each).
+- Jumbo TCP (`-M 8900`): **7.73 Gbps TX** (`-P1`, 0 retr), **9.90 Gbps TX**
+  (`-P4`, 0 retr, 10GbE wire rate), **6.86–6.89 Gbps RX** (`-P1`),
+  **9.91 Gbps RX** (`-P4`, 10GbE wire rate), with zero TCP/IP checksum errors,
+  MAC RX errors, DMA/SQ errors, RX queue drops, or `eth-ibuf` drops
+  (`ibuf_free_min = 185/256`).
+- Standard MTU 1500 TCP (`-M 1460`, zero-copy unaligned TX + pipelined 1024 B
+  RX + NAPI defer `2/20 us`): **3.63 Gbps TX** (`-P1`, 0 retr),
+  **6.27–6.93 Gbps TX** (`-P4`, 0 retr), **4.37 Gbps RX** (`-P1`, 0 retr),
+  **7.02 Gbps RX** (`-P4`), **7.10 Gbps RX** (`-P8`), with
+  `tx_frames == mac_tx_frames` (zero `NETDEV_TX_BUSY` retries).
 
 ## Hardware gotchas (active platform constraints)
 
@@ -106,7 +115,7 @@ Routed build of the current bitstream (Vivado 2022.2, `xck26-sfvc784-2LV-c`):
 
 | LUT as Logic | Slice Registers | RAMB36 / RAMB18 | URAM | DSP | Setup WNS |
 |---|---|---|---|---|---|
-| 42,045 (35.90 %) | 37,228 (15.89 %) | 22.5 tiles | 4 | 1 | +0.108 ns |
+| 42,502 (36.29 %) | 37,159 (15.86 %) | 30.5 tiles | 4 | 1 | +0.291 ns |
 
 Both packet pools are symmetric (`256 blocks x 8 words x 128b = 32 KiB`,
 one 2-URAM payload macro each). Egress additionally keeps a per-frame
@@ -119,11 +128,12 @@ tables and queues its `472x256` PHV FIFO in a RAMB18.
 - **Intermittent hard hang at probe**: last netconsole message is the probe
   line, then silence with no oops (consistent with a PS/AXI lockup) and power
   cycle needed. `loadapp` → `insmod` ordering is necessary but not sufficient.
-- **Multi-stream jumbo RX ceiling**: beyond ~7.4 Gbps aggregate RX, the
-  32 KiB `eth-ibuf` pool (3.6 jumbo frames = 25.6 µs at 10 Gbps) plus the
-  shared 128-bit @ 100 MHz `S_AXI_HP0_FPD` budget admit drops under bursts.
-  Larger `eth-ibuf` URAM depth (64–128 KiB), IEEE 802.3x PAUSE or a higher HP0
-  clock are the hardware levers.
+- **Multi-stream jumbo RX** now reaches **9.91 Gbps** wire rate with the
+  1024 B pipelined RX write mover and `BURST_OUT=16` (`ibuf_free_min = 185/256`
+  even on the 32 KiB `eth-ibuf`). Under extreme unpaced micro-bursts or
+  simultaneous bidirectional saturation, larger `eth-ibuf` URAM depth
+  (64–128 KiB), IEEE 802.3x PAUSE, or a second HP port remain available
+  hardware levers.
 - `generic-uio` overlay variant for `model/sfp_read.py` and
   `model/nic_loopback.py` (on the `nickel,nkl-nic` overlay, EEPROM is via
   `ethtool -m`; frame loopback uses `nic_pkt_loop.py` plus a peer).

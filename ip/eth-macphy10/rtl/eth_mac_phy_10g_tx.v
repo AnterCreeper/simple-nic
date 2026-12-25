@@ -165,7 +165,13 @@ eth_phy_10g_tx_if_inst (
     .encoded_tx_hdr(encoded_tx_hdr),
     .serdes_tx_data(serdes_tx_data),
     .serdes_tx_hdr(serdes_tx_hdr),
-    .cfg_tx_prbs31_enable(cfg_tx_prbs31_enable)
+    .cfg_tx_prbs31_enable(cfg_tx_prbs31_enable),
+    .cfg_tx_prbs9_enable(1'b0),
+    .cfg_tx_tp_enable(1'b0),
+    .cfg_tp_sel(1'b0),
+    .cfg_tp_data_sel(1'b0),
+    .cfg_tp_seed_a(58'd0),
+    .cfg_tp_seed_b(58'd0)
 );
 
 endmodule

@@ -8,7 +8,7 @@
 //   phy40's LINK_UP); integrators wire ~link_up to mac10's
 //   link_local_fault.
 // - discrete status outputs for the register shell
-// - PRBS-31 self-test enables as plain config ports
+// - IEEE 802.3 10GBASE-R test-pattern enables/config as plain config ports
 // - cfg_loopback: PCS loopback (clause-45 3.0.14) — the XGMII transmit
 //   data is returned on the XGMII receive path; the serial TX keeps
 //   running
@@ -65,6 +65,13 @@ module phy10 (
     // configuration
     input  wire        cfg_tx_prbs31_en,
     input  wire        cfg_rx_prbs31_en,
+    input  wire        cfg_tx_prbs9_en,
+    input  wire        cfg_tx_tp_en,      // 3.42.3 mandatory TX test-pattern enable
+    input  wire        cfg_rx_tp_en,      // 3.42.2 mandatory RX test-pattern enable
+    input  wire        cfg_tp_sel,        // 3.42.1 1=square wave, 0=pseudo-random
+    input  wire        cfg_tp_data_sel,   // 3.42.0 1=zeros, 0=LF
+    input  wire [57:0] cfg_tp_seed_a,     // 3.34..3.37 (58b)
+    input  wire [57:0] cfg_tp_seed_b,     // 3.38..3.41 (58b)
     input  wire        cfg_loopback,      // PCS loopback (3.0.14)
     input  wire        cfg_pma_loopback   // PMA local loopback (1.0.0)
 );
@@ -89,6 +96,14 @@ assign serdes_tx_hdr  = pcs_serdes_tx_hdr;
 // PCS loopback: XGMII transmit data returned on the XGMII receive path.
 assign xgmii_rxd = cfg_loopback ? xgmii_txd : pcs_xgmii_rxd;
 assign xgmii_rxc = cfg_loopback ? xgmii_txc : pcs_xgmii_rxc;
+
+// cfg_tp_data_sel is driven in tx_clk (matching cfg_tx_tp_en); synchronize a
+// copy into rx_clk for the IEEE 49.2.12 pseudo-random RX checker.
+reg [1:0] tp_data_sel_rxq = 2'b00;
+always @(posedge rx_clk) begin
+    if (rx_rst) tp_data_sel_rxq <= 2'b00;
+    else        tp_data_sel_rxq <= {tp_data_sel_rxq[0], cfg_tp_data_sel};
+end
 
 eth_phy_10g #(
     .DATA_WIDTH(64),
@@ -122,7 +137,15 @@ eth_phy_10g #(
     .rx_status(),
 
     .cfg_tx_prbs31_enable(cfg_tx_prbs31_en),
-    .cfg_rx_prbs31_enable(cfg_rx_prbs31_en)
+    .cfg_rx_prbs31_enable(cfg_rx_prbs31_en),
+    .cfg_tx_prbs9_enable(cfg_tx_prbs9_en),
+    .cfg_tx_tp_enable(cfg_tx_tp_en),
+    .cfg_rx_tp_enable(cfg_rx_tp_en),
+    .cfg_tp_sel(cfg_tp_sel),
+    .cfg_tx_tp_data_sel(cfg_tp_data_sel),
+    .cfg_rx_tp_data_sel(tp_data_sel_rxq[1]),
+    .cfg_tp_seed_a(cfg_tp_seed_a),
+    .cfg_tp_seed_b(cfg_tp_seed_b)
 );
 
 // same aggregation as phy40's LINK_UP (aligned && !hi_ber)

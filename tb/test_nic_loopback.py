@@ -720,13 +720,31 @@ async def test_tx_gather_two_segments(dut):
 
 @cocotb.test()
 async def test_tx_gather_unaligned_split(dut):
-    """The split the driver actually posts: the bounce prefix runs up to
-    the next 128B boundary, so its length is generally NOT a multiple of
-    BUF_BYTES and the segment's last response beat is partial *inside*
-    the frame. The mover must pack the valid bytes (rd_rsp_be_i) into a
-    contiguous word stream instead of pushing whole words per beat."""
+    """Gather where segment lengths are not a multiple of BUF_BYTES so a
+    segment's last response beat is partial *inside* the frame. The mover
+    must pack the valid bytes (rd_rsp_be_i) into a contiguous word stream
+    instead of pushing whole words per beat."""
     import gather_cases
     await gather_cases.roundtrip(dut, 126, 386)
+
+
+@cocotb.test()
+async def test_tx_unaligned_gather(dut):
+    """Single- and multi-segment TX frames at arbitrary 1-byte host offsets,
+    including odd beat lanes, 128B/4KiB boundary crossings, a realistic
+    1500B GSO gather (66B + 1448B), and a 4-segment edge-case gather."""
+    import gather_cases
+    await gather_cases.roundtrip_cases(dut, [
+        ("single +1 (100B)", [(0x0001, 100)]),
+        ("single +3 (131B)", [(0x0003, 131)]),
+        ("single +15 short (64B)", [(0x000F, 64)]),
+        ("single +17 (129B)", [(0x0011, 129)]),
+        ("single +127 (80B)", [(0x007F, 80)]),
+        ("single 4KiB-cross +0xFF3 (160B)", [(0x0FF3, 160)]),
+        ("gso 66+1448 (+2, +0x1F7B)", [(0x0002, 66), (0x1F7B, 1448)]),
+        ("4seg 1+1+19+133 (+15,+127,+5,+0xFF9)",
+         [(0x000F, 1), (0x017F, 1), (0x0205, 19), (0x0FF9, 133)]),
+    ])
 
 
 @cocotb.test()
