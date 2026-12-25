@@ -93,3 +93,20 @@ target `ubuntu@kria.local`).
   `ethtool -i <iface>` and `ethtool -S <iface>`.
 - If a hard PS/AXI hang ever occurs during PL reload, a power cycle is required
   (and remove stale `nkl_nic.ko` before rebuilding on board; see gotcha #18).
+
+## Maintainer note: refreshing this kit after checkpoint updates
+
+`prebuilt/` is **not** updated by `scripts/sync_checkpoint.py` automatically.
+After merging RTL/DTS/driver changes and passing `make sim` + timing-closed
+`make bit` (or a hardware-verified Vivado build):
+
+```sh
+cp build/vivado/simple_nic.bit.bin prebuilt/simple_nic.bit.bin
+dtc -I dts -O dtb -o prebuilt/simple_nic.dtbo dts/simple_nic.dtsi
+# rebuild nkl_nic.ko for the target board kernel (or copy the updated board .ko),
+# keep shell.json unchanged, then regenerate SHA256SUMS:
+cd prebuilt && sha256sum simple_nic.bit.bin simple_nic.dtbo shell.json nkl_nic.ko > SHA256SUMS
+```
+
+Update the SHA-256 and provenance notes in this file to match the new bitstream,
+and verify the kit with `./prebuilt/deploy.sh --dry-run` against a real board.
