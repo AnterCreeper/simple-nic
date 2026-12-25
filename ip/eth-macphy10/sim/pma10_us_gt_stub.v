@@ -19,8 +19,10 @@
 //     — only a standards-compliant link partner validates bit order;
 //   - rxdatavalid/gearbox cadence and the wizard reset controller's
 //     runtime reset cycling (clk_stable here rises once and stays);
-//   - split tx/rx user clocks: both are the SAME net (freerun_clk), so
-//     tx_clk-vs-rx_clk domain bugs are invisible;
+//   - independent frequency offsets: rx_clk is a phase-shifted (#2.2 ns)
+//     copy of freerun_clk at the same nominal rate, so same-rate phase
+//     crossing is exercised here while true ppm frequency-offset / full /
+//     reset-skew CDC verification lives in assets/eth-if10/tests/;
 //   - CDR/equalization; purely analog link failures are out of scope.
 
 `timescale 1ns / 1ps
@@ -86,7 +88,7 @@ module pma10_us_gt #(
     assign txn = rxn;
 
     assign tx_clk = freerun_clk;
-    assign rx_clk = freerun_clk;
+    assign #2.2 rx_clk = freerun_clk;
     assign tx_rst = 1'b0;
     assign rx_rst = 1'b0;
 

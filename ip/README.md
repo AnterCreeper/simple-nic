@@ -13,9 +13,9 @@ scripts import the `siliconaio` Python package; they only need `pyyaml` and
 **Authoritative provenance is recorded in `../CHECKPOINT.json`**, per
 component: upstream git commit, upstream dirty/untracked paths in scope at
 sync time (repo-relative paths only), and the SHA-256 of every vendored file.
-The top-level snapshot includes working-tree changes to `eth-if10` and
-`eth-macphy10` (notably `macphy10_rx_cdc.sv`) that produced the 2026-12-24
-timing-closed hardware baseline recorded in `../doc/hardware-notes.md`.
+All vendored IP components (including `eth-if10` and `eth-macphy10` at
+`7fbab4ca0665`) match clean committed upstream states and back the verified
+hardware baseline recorded in `../doc/hardware-notes.md`.
 
 ## Updating from upstream
 

@@ -2,7 +2,7 @@
 
 Ready-to-load KR260 app `simple_nic`: no Vivado, XLS or SiliconAIO needed.
 
-- `simple_nic.bit.bin` — PL bitstream. SHA-256 `5f0267781f91eaa71f752e4d79435fe3e0bf8be182cd02d6563cd6dcd7adfcb1`, byte-identical to the verified board baseline (see `../doc/hardware-notes.md`); Vivado 2022.2, all timing constraints met.
+- `simple_nic.bit.bin` — PL bitstream. SHA-256 `11c4887d153fd2026ffd272a539f8e8d9a7081877fa00aa03cd5076db2b0649e`, byte-identical to the verified board baseline (see `../doc/hardware-notes.md`); Vivado 2022.2, all timing constraints met.
 - `simple_nic.dtbo` — matching overlay (`nickel,nkl-nic` at `0xA0000000`, `firmware-name = "simple_nic.bit.bin"`) from `../dts/simple_nic.dtsi`.
 - `shell.json` — `XRT_FLAT` manifest for `xmutil`.
 - `nkl_nic.ko` — prebuilt driver for kernel **`6.8.0-1036-xilinx`** (`vermagic=6.8.0-1036-xilinx SMP preempt mod_unload modversions aarch64`), GPL-2.0.

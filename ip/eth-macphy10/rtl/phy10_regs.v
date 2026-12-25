@@ -235,6 +235,27 @@ module phy10_regs (
     end
     assign link_up = link_up_sync[1];
 
+    // external async PMD inputs synchronized into tx_clk / rx_clk
+    reg [1:0] pmd_sigdet_tx_sync;
+    always @(posedge tx_clk) begin
+        if (tx_rst) pmd_sigdet_tx_sync <= 2'b00;
+        else        pmd_sigdet_tx_sync <= {pmd_sigdet_tx_sync[0], pmd_signal_detect};
+    end
+    wire s_tx_pmd_sigdet = pmd_sigdet_tx_sync[1];
+
+    reg [1:0] pmd_sigdet_rx_sync, pmd_tx_fault_rx_sync;
+    always @(posedge rx_clk) begin
+        if (rx_rst) begin
+            pmd_sigdet_rx_sync   <= 2'b00;
+            pmd_tx_fault_rx_sync <= 2'b00;
+        end else begin
+            pmd_sigdet_rx_sync   <= {pmd_sigdet_rx_sync[0],   pmd_signal_detect};
+            pmd_tx_fault_rx_sync <= {pmd_tx_fault_rx_sync[0], pmd_tx_fault};
+        end
+    end
+    wire s_rx_pmd_sigdet   = pmd_sigdet_rx_sync[1];
+    wire s_rx_pmd_tx_fault = pmd_tx_fault_rx_sync[1];
+
     // 1.1.2 PMA/PMD receive link status: latching low, re-armed by a
     // read of the 1.0/1.1 row (45.2.1.2.4). The live source is the
     // external PMA/PMD signal detect.
@@ -242,7 +263,7 @@ module phy10_regs (
     always @(posedge tx_clk) begin
         if (tx_rst)
             pma_rxl_stat_l <= 1'b0;
-        else if (!pmd_signal_detect)
+        else if (!s_tx_pmd_sigdet)
             pma_rxl_stat_l <= 1'b0;
         else if (snoop_rd_vld && snoop_rd_row == ROW_PMA_CTRL1)
             pma_rxl_stat_l <= 1'b1;
@@ -338,7 +359,7 @@ module phy10_regs (
     // ================= latched status (rx_clk) =================
     // live aggregates
     wire pcs_fault_live = !phy_link_up;    // !block_lock || hi_ber
-    wire pma_rxf_live   = !pmd_signal_detect;
+    wire pma_rxf_live   = !s_rx_pmd_sigdet;
 
     reg rxl_stat_l;    // 3.1.2 receive link status, latching low
     reg pcs_fault_l;   // 3.8.10 fault, latching high
@@ -364,7 +385,7 @@ module phy10_regs (
             else if (rd_pcs_stat_r)  blk_lock_l  <= 1'b1;
             if (phy_high_ber)        hi_ber_l    <= 1'b1;
             else if (rd_pcs_stat_r)  hi_ber_l    <= 1'b0;
-            if (pmd_tx_fault)        tx_fault_l  <= 1'b1;
+            if (s_rx_pmd_tx_fault)   tx_fault_l  <= 1'b1;
             else if (rd_txdis_r)     tx_fault_l  <= 1'b0;
             if (pma_rxf_live)        rx_fault_l  <= 1'b1;
             else if (rd_txdis_r)     rx_fault_l  <= 1'b0;
@@ -473,14 +494,14 @@ module phy10_regs (
             // r1.8: 15:14 device present "10", 1.8.13 transmit-fault
             // ability = 1 (pmd_tx_fault is a real input), 1.8.12
             // receive-fault ability = 1, then the 1.8.11/1.8.10 faults.
-            4'b1011, tx_fault_l, rx_fault_l, 2'b01,
+            4'b1011, s_tx_fault_l, s_rx_fault_l, 2'b01,
             3'b111, 4'd0, 1'b1                              // r1.8
         };
         // r1.10 receive signal detect / r1.11 extended ability
         upd_r[ROW_PMA_SIGDET] = 1'b1;
         next_r[ROW_PMA_SIGDET*32 +: 32] = {
             16'h0000,                                       // r1.11
-            {15'd0, pmd_signal_detect}                      // r1.10
+            {15'd0, s_tx_pmd_sigdet}                        // r1.10
         };
         // r1.14/r1.15 package identifier: engine-owned read-only 0
         // (no package OUI assigned; mirrors mgmt.vhd)

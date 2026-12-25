@@ -21,11 +21,12 @@
 // Register layer: one axil_regmap shell owns the whole management map
 // (bus handshakes + DFF rows + snoop notifications). The row space maps
 // onto two citizens by pure wiring at the bottom of this module: the
-// MAC block (rows 0..7, mac10_regs) and the PHY block (rows 8..55,
+// MAC block (rows 0..7, mac10_regs), the PHY block (rows 8..55,
 // phy10_regs — clause-45 MMD1/MMD3 windows; see its header for the
-// register semantics). The MAC CTRL row is the only bus-owned row;
-// every clause-45 control register is engine-owned and written through
-// the write snoop (same pattern as the 40G mgmt).
+// register semantics), and the GT vendor block (rows 56..71). MAC CTRL,
+// SERDES_CTRL, and GT_ANALOG are the bus-owned rows; every clause-45
+// control register is engine-owned and written through the write snoop
+// (same pattern as the 40G mgmt).
 //
 // Register map (AXI4-Lite, byte addresses; two 16-bit clause-45
 // registers packed per 32-bit word, low half = even register number):
@@ -280,29 +281,25 @@ wire [31:0] mac_ctrl_q;
 wire [31:0] mac_status_d, mac_tx_frames_d, mac_rx_frames_d, mac_rx_err_frames_d;
 wire mac_status_upd, mac_tx_frames_upd, mac_rx_frames_upd, mac_rx_err_frames_upd;
 
-// Status levels that reach the tx_clk shell from other domains, all
-// through the same two-flop shape as macphy40_top (quasi-static levels):
-// - clk_stable, tx/rx_reset_done, rx_cdr_stable: gtwizard reset-helper
-//   outputs (gtwiz_reset_clk_freerun_in side), treated as async here;
-// - phy_link_up: rx_clk (recovery) domain, see phy10.
-// clk_stable feeds the MAC STATUS[2]; the rest feed GT_STATUS and the
-// link LED debounce below.
+// Status levels that reach the tx_clk shell from the PMA wrapper
+// (gtwizard reset-helper outputs on the freerun side, treated as async
+// here), through the same two-flop shape as macphy40_top (quasi-static
+// levels). clk_stable feeds MAC STATUS[2] and GT_STATUS[3:2]; the rest
+// feed GT_STATUS[4,1:0]. phy_link_up from phy10_regs is already
+// two-flop synchronized to tx_clk inside phy10_regs.
 reg [1:0] clk_stable_sync;
 reg [1:0] tx_reset_done_sync, rx_reset_done_sync, rx_cdr_stable_sync;
-reg [1:0] phy_link_up_sync;
 always @(posedge tx_clk) begin
     if (xgmii_rst) begin
         clk_stable_sync    <= 2'b00;
         tx_reset_done_sync <= 2'b00;
         rx_reset_done_sync <= 2'b00;
         rx_cdr_stable_sync <= 2'b00;
-        phy_link_up_sync   <= 2'b00;
     end else begin
         clk_stable_sync    <= {clk_stable_sync[0],    clk_stable};
         tx_reset_done_sync <= {tx_reset_done_sync[0], tx_reset_done};
         rx_reset_done_sync <= {rx_reset_done_sync[0], rx_reset_done};
         rx_cdr_stable_sync <= {rx_cdr_stable_sync[0], rx_cdr_stable};
-        phy_link_up_sync   <= {phy_link_up_sync[0],   phy_link_up};
     end
 end
 
@@ -374,7 +371,7 @@ reg [LDB_BITS-1:0] link_cnt;
 always @(posedge tx_clk) begin
     if (xgmii_rst)
         link_cnt <= {LDB_BITS{1'b0}};
-    else if (!phy_link_up_sync[1])
+    else if (!phy_link_up)
         link_cnt <= {LDB_BITS{1'b0}};
     else if (!(&link_cnt))
         link_cnt <= link_cnt + 1'b1;
@@ -511,7 +508,7 @@ always @(*) begin
     gt_status[2] = clk_stable_sync[1];
     gt_status[3] = clk_stable_sync[1];
     gt_status[4] = rx_cdr_stable_sync[1];
-    gt_status[8] = phy_link_up_sync[1];
+    gt_status[8] = phy_link_up;
 end
 wire [GT_ROWS-1:0] gt_reg_upd =
     (16'd1 << GT_ROW_CAPS) | (16'd1 << GT_ROW_STATUS);

@@ -6,13 +6,14 @@ Current `prebuilt/` bitstream on KR260 (`xck26-sfvc784-2LV-c`, kernel
 `6.8.0-1036-xilinx`):
 
 - Bitstream SHA-256:
-  `5f0267781f91eaa71f752e4d79435fe3e0bf8be182cd02d6563cd6dcd7adfcb1`
-- Vivado 2022.2: setup `WNS = +0.503 ns`, `TNS = 0`, hold timing met
-  (all clocks; `All user specified timing constraints are met`).
+  `11c4887d153fd2026ffd272a539f8e8d9a7081877fa00aa03cd5076db2b0649e`
+- Vivado 2022.2: setup `WNS = +0.108 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
+  `THS = 0` (all clocks; `All user specified timing constraints are met`).
 - `ethtool -t` passes; TX/RX checksum offloads enabled; SFP+ EEPROM readable
-  via `ethtool -m`; ICMP 20/20 to peer.
-- Jumbo TCP (`-M 8900 -P4`): **8.97 Gbps TX**, **7.08 Gbps RX**, with zero
-  TCP/IP checksum errors, MAC RX errors, DMA/SQ errors or netdev drops.
+  via `ethtool -m`; ICMP 20/20 to peer (0.206 ms avg).
+- Jumbo TCP (`-M 8900 -P4`): **9.54 Gbps TX** (11.1 GiB), **6.99 Gbps RX**
+  (8.14 GiB), with zero TCP/IP checksum errors, MAC RX errors, DMA/SQ errors
+  or RX queue drops.
 
 ## Hardware gotchas (active platform constraints)
 
@@ -105,7 +106,7 @@ Routed build of the current bitstream (Vivado 2022.2, `xck26-sfvc784-2LV-c`):
 
 | LUT as Logic | Slice Registers | RAMB36 / RAMB18 | URAM | DSP | Setup WNS |
 |---|---|---|---|---|---|
-| 42,023 (35.88 %) | 37,222 (15.89 %) | 22.5 tiles | 4 | 1 | +0.503 ns |
+| 42,045 (35.90 %) | 37,228 (15.89 %) | 22.5 tiles | 4 | 1 | +0.108 ns |
 
 Both packet pools are symmetric (`256 blocks x 8 words x 128b = 32 KiB`,
 one 2-URAM payload macro each). Egress additionally keeps a per-frame

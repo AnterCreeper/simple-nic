@@ -75,21 +75,12 @@
     },
     "eth-if10": {
       "files": {
-        "rtl/macphy10_rx_cdc.sv": "b35eb3a8f51acc1236394ebc4e4c47de1ea76a378fd8693490d51d72fec7dded",
-        "rtl/macphy10_top.sv": "f6a2e874ed2d04ef254699a555602a95594029a7620feed3214de6103d4f77c4"
+        "rtl/macphy10_rx_cdc.sv": "20dc813703fca12647b1cbf14a468a16210b995bd64070bb8118edf668de736a",
+        "rtl/macphy10_top.sv": "e2f7d83b76528d8204d58a139a7f26e926c2e0398428ceab1499ed453010e3f3"
       },
       "upstream_asset": "assets/eth-if10",
-      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
-      "upstream_dirty": [
-        "assets/eth-if10/Makefile",
-        "assets/eth-if10/README.md",
-        "assets/eth-if10/asset.yaml",
-        "assets/eth-if10/docs/macphy10.md",
-        "assets/eth-if10/rtl/macphy10_rx_cdc.sv",
-        "assets/eth-if10/rtl/macphy10_top.sv",
-        "assets/eth-if10/tb/tb_macphy10_stub.sv",
-        "assets/eth-if10/tests/"
-      ]
+      "upstream_commit": "7fbab4ca0665705f3bebfea8f82832f51f48207b",
+      "upstream_dirty": []
     },
     "eth-macphy10": {
       "files": {
@@ -118,30 +109,16 @@
         "rtl/mac_pause_ctrl_rx.v": "4b8d5d985fe5e7d3ec28f0c70a8c212fb7b3df6548cbf4dcaac2473a23b24a57",
         "rtl/mac_pause_ctrl_tx.v": "c5de52ceae4cf7c048262132191b1e4c366deca15d931e4703f6a05eff789c5a",
         "rtl/phy10.v": "9ec24ee6adcf21e512586edb64a1c26ee74da55c0af362eb1a29eb8cce1b312f",
-        "rtl/phy10_regs.v": "4ab78de0c0fceaeb78fb5e136cb329845808358b98df35085586337f75e7770c",
+        "rtl/phy10_regs.v": "357bc5d9c2459861f6f87d6e96ad474a599d7280ffee7cfa0ac265f6632ed4be",
         "rtl/pma/pma10_us_gt.v": "0271beb560eded9e87c2cfd31ccfb416440f9952f0761a073eceb2e0d2d57629",
         "rtl/pma/us_gth/gt_10ge.tcl": "b029a5012516de3649def6bfa1dfc4a0cb5ac96f29ff2a7c9c906814b1ccacc9",
         "rtl/xgmii_baser_dec_64.v": "f65a860e7d38e6ca77a90dcb98718a6ee50d5ebfe55b262320c6d9f78e481eb6",
         "rtl/xgmii_baser_enc_64.v": "588a0871d72fe7350636e404fb3345c8659d94ee79b97abbd9feb81e447b7696",
-        "sim/pma10_us_gt_stub.v": "a84c9fe40f42430c458d8535ce8c0b307f6a9858f41eb50ab969b30a8dba06d6"
+        "sim/pma10_us_gt_stub.v": "95a304aceb43a6043c0e1e9d96a01aa2c672ce9de740e3c8d4164edd0312b2c7"
       },
       "upstream_asset": "assets/eth-macphy10",
-      "upstream_commit": "86d8e136f87b8444d68ed6c57937d2f0d8306041",
-      "upstream_dirty": [
-        "assets/eth-macphy10/README.md",
-        "assets/eth-macphy10/rtl/eth_phy_10g.v",
-        "assets/eth-macphy10/rtl/eth_phy_10g_rx.v",
-        "assets/eth-macphy10/rtl/eth_phy_10g_rx_ber_mon.v",
-        "assets/eth-macphy10/rtl/eth_phy_10g_rx_if.v",
-        "assets/eth-macphy10/rtl/mac10_regs.v",
-        "assets/eth-macphy10/rtl/phy10.v",
-        "assets/eth-macphy10/rtl/phy10_regs.v",
-        "assets/eth-macphy10/sim/phy10_stub.v",
-        "assets/eth-macphy10/tests/bench.py",
-        "assets/eth-macphy10/tests/models/mac10_regs_harness.sv",
-        "assets/eth-macphy10/tests/models/phy10_regs_harness.sv",
-        "assets/eth-macphy10/tests/test_protocol.py"
-      ]
+      "upstream_commit": "7fbab4ca0665705f3bebfea8f82832f51f48207b",
+      "upstream_dirty": []
     },
     "i2c-host": {
       "files": {

@@ -11,14 +11,20 @@
 // dropped (unreachable with frame gaps), matching the RX no-backpressure
 // drop contract; stored beats are never overwritten.
 //
-// Reset: either side's reset holds BOTH sides in reset. Each side's
-// reset reaches the other domain through a synchronizer that asserts
-// asynchronously and releases after two local clock edges, so the far
-// side is already in reset before the pointer jump to zero (a non-Gray,
-// multi-bit change) can reach its pointer synchronizer. While the read
-// side is in reset, rd_empty is forced high, so wr_rst/rd_rst skew in
-// either order never presents a stale or torn beat. After both resets
-// release, both pointers restart from zero together.
+// Reset: fully synchronous 4-phase barrier across wr_clk and rd_clk
+// (no asynchronous reset/preset paths, so rd_empty and all pointer
+// flip-flops are 100% synchronous to their own clock). Either side's
+// reset initiates the barrier:
+//   1. S_PARK: both sides stop advancing and hold their Gray pointers
+//      frozen (no multi-bit jump while the far side is active) and force
+//      rd_empty=1 / wr_do=0.
+//   2. S_ZERO: once both sides observe the far side parked, both clear
+//      their binary/Gray pointers and synchronizers to 0 and hold until
+//      local reset deasserts and the far side has also reached S_ZERO.
+//   3. S_REL -> S_DONE -> S_RUN: both sides release cleanly from 0.
+// The state encoding places park in bit [0] and zero in bit [1] so the
+// cross-domain handshake wires come directly from flip-flops with no
+// combinational glitching.
 `default_nettype none
 
 module macphy10_rx_cdc #(
@@ -39,37 +45,106 @@ module macphy10_rx_cdc #(
 
 localparam integer DEPTH = (1 << ADDR_WIDTH);
 
-// ---- reset cross-coupling (async assert, two-edge sync release) ----
-reg [1:0] rd_rst_in_wr;  // rd_rst seen in wr_clk
-reg [1:0] wr_rst_in_rd;  // wr_rst seen in rd_clk
-always @(posedge wr_clk or posedge rd_rst) begin
-    if (rd_rst) rd_rst_in_wr <= 2'b11;
-    else        rd_rst_in_wr <= {rd_rst_in_wr[0], 1'b0};
-end
-always @(posedge rd_clk or posedge wr_rst) begin
-    if (wr_rst) wr_rst_in_rd <= 2'b11;
-    else        wr_rst_in_rd <= {wr_rst_in_rd[0], 1'b0};
-end
-wire wr_rst_i = wr_rst || rd_rst_in_wr[1];
-wire rd_rst_i = rd_rst || wr_rst_in_rd[1];
+// Output-encoded reset-barrier states:
+//   bit [0] = park (1 in S_PARK, S_ZERO; single-bit transitions only)
+//   bit [1] = zero (1 in S_ZERO, S_REL;  single-bit transitions only)
+localparam [2:0]
+    S_RUN  = 3'b000,
+    S_PARK = 3'b001,
+    S_ZERO = 3'b011,
+    S_REL  = 3'b010,
+    S_DONE = 3'b100;
 
+reg [2:0] wr_st = S_RUN;
+reg [2:0] rd_st = S_RUN;
+reg [2:0] wr_st_nxt, rd_st_nxt;
+
+wire wr_park = wr_st[0];
+wire wr_zero = wr_st[1];
+wire rd_park = rd_st[0];
+wire rd_zero = rd_st[1];
+
+// ---- reset-barrier 2FF synchronizers ----
+reg [1:0] rd_park_sync = 2'b00;
+reg [1:0] rd_zero_sync = 2'b00;
+always @(posedge wr_clk) begin
+    rd_park_sync <= {rd_park_sync[0], rd_park};
+    rd_zero_sync <= {rd_zero_sync[0], rd_zero};
+end
+wire rd_park_s2 = rd_park_sync[1];
+wire rd_zero_s2 = rd_zero_sync[1];
+
+reg [1:0] wr_park_sync = 2'b00;
+reg [1:0] wr_zero_sync = 2'b00;
+always @(posedge rd_clk) begin
+    wr_park_sync <= {wr_park_sync[0], wr_park};
+    wr_zero_sync <= {wr_zero_sync[0], wr_zero};
+end
+wire wr_park_s2 = wr_park_sync[1];
+wire wr_zero_s2 = wr_zero_sync[1];
+
+// ---- reset-barrier FSMs (symmetric wr_clk / rd_clk) ----
+always @* begin
+    wr_st_nxt = wr_st;
+    case (wr_st)
+        S_RUN:  if (wr_rst || rd_park_s2)  wr_st_nxt = S_PARK;
+        S_PARK: if (rd_park_s2)            wr_st_nxt = S_ZERO;
+        S_ZERO: if (!wr_rst && rd_zero_s2) wr_st_nxt = S_REL;
+        S_REL:  if (!rd_park_s2)           wr_st_nxt = S_DONE;
+        S_DONE: if (!rd_zero_s2)           wr_st_nxt = S_RUN;
+        default:                           wr_st_nxt = S_PARK;
+    endcase
+end
+
+always @(posedge wr_clk) begin
+    wr_st <= wr_st_nxt;
+end
+
+always @* begin
+    rd_st_nxt = rd_st;
+    case (rd_st)
+        S_RUN:  if (rd_rst || wr_park_s2)  rd_st_nxt = S_PARK;
+        S_PARK: if (wr_park_s2)            rd_st_nxt = S_ZERO;
+        S_ZERO: if (!rd_rst && wr_zero_s2) rd_st_nxt = S_REL;
+        S_REL:  if (!wr_park_s2)           rd_st_nxt = S_DONE;
+        S_DONE: if (!wr_zero_s2)           rd_st_nxt = S_RUN;
+        default:                           rd_st_nxt = S_PARK;
+    endcase
+end
+
+always @(posedge rd_clk) begin
+    rd_st <= rd_st_nxt;
+end
+
+wire wr_clear = (wr_st_nxt == S_ZERO) || (wr_st == S_ZERO) ||
+                (wr_st == S_REL) || (wr_st == S_DONE);
+wire rd_clear = (rd_st_nxt == S_ZERO) || (rd_st == S_ZERO) ||
+                (rd_st == S_REL) || (rd_st == S_DONE);
+wire wr_ready = (wr_st == S_RUN) && !wr_rst && !rd_park_s2;
+wire rd_ready = (rd_st == S_RUN) && !rd_rst && !wr_park_s2;
+
+// ---- storage and Gray pointers ----
 reg [DATA_WIDTH-1:0] mem [0:DEPTH-1];
 
-reg  [ADDR_WIDTH:0] wr_bin, wr_gray;
-reg  [ADDR_WIDTH:0] rd_bin, rd_gray;
+reg  [ADDR_WIDTH:0] wr_bin = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] wr_gray = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] rd_bin = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] rd_gray = {(ADDR_WIDTH+1){1'b0}};
 reg  [ADDR_WIDTH:0] wr_bin_nxt, wr_gray_nxt;
 reg  [ADDR_WIDTH:0] rd_bin_nxt, rd_gray_nxt;
-reg  [ADDR_WIDTH:0] rd_gray_s1, rd_gray_s2;
-reg  [ADDR_WIDTH:0] wr_gray_s1, wr_gray_s2;
-reg                 wr_full_q;
+reg  [ADDR_WIDTH:0] rd_gray_s1 = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] rd_gray_s2 = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] wr_gray_s1 = {(ADDR_WIDTH+1){1'b0}};
+reg  [ADDR_WIDTH:0] wr_gray_s2 = {(ADDR_WIDTH+1){1'b0}};
+reg                 wr_full_q = 1'b0;
 
 wire rd_ptr_empty = (rd_gray == wr_gray_s2);
-wire wr_do = wr_en && !wr_full_q    && !wr_rst_i;
-wire rd_do = rd_en && !rd_ptr_empty && !rd_rst_i;
+wire wr_do = wr_en && !wr_full_q && wr_ready;
+wire rd_do = rd_en && !rd_ptr_empty && rd_ready;
 wire wr_full_val = (wr_gray_nxt ==
     {~rd_gray_s2[ADDR_WIDTH:ADDR_WIDTH-1], rd_gray_s2[ADDR_WIDTH-2:0]});
 
-assign rd_empty = rd_rst_i || rd_ptr_empty;
+assign rd_empty = !rd_ready || rd_ptr_empty;
 assign rd_data  = mem[rd_bin[ADDR_WIDTH-1:0]];
 
 always @* begin
@@ -81,7 +156,7 @@ end
 
 // write pointer + full flag
 always @(posedge wr_clk) begin
-    if (wr_rst_i) begin
+    if (wr_clear) begin
         wr_bin    <= {(ADDR_WIDTH+1){1'b0}};
         wr_gray   <= {(ADDR_WIDTH+1){1'b0}};
         wr_full_q <= 1'b0;
@@ -94,7 +169,7 @@ end
 
 // read pointer synchronized into wr_clk
 always @(posedge wr_clk) begin
-    if (wr_rst_i) begin
+    if (wr_clear) begin
         rd_gray_s1 <= {(ADDR_WIDTH+1){1'b0}};
         rd_gray_s2 <= {(ADDR_WIDTH+1){1'b0}};
     end else begin
@@ -110,7 +185,7 @@ end
 
 // read pointer
 always @(posedge rd_clk) begin
-    if (rd_rst_i) begin
+    if (rd_clear) begin
         rd_bin  <= {(ADDR_WIDTH+1){1'b0}};
         rd_gray <= {(ADDR_WIDTH+1){1'b0}};
     end else begin
@@ -121,7 +196,7 @@ end
 
 // write pointer synchronized into rd_clk
 always @(posedge rd_clk) begin
-    if (rd_rst_i) begin
+    if (rd_clear) begin
         wr_gray_s1 <= {(ADDR_WIDTH+1){1'b0}};
         wr_gray_s2 <= {(ADDR_WIDTH+1){1'b0}};
     end else begin
