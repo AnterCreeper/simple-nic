@@ -54,7 +54,7 @@ Each direction is one `nkl_queue_pair` carrying `NQ=4` queues:
   (`IDLE_FLUSH` cycles without activity on that queue). TX uses
   `IDLE_FLUSH=12800` (128 µs) to batch interrupts; RX keeps the asset
   default 64, because completion latency is inside the buffer-turnaround
-  loop (128 µs collapsed RX from 2.83 to 1.15 Gbps).
+  loop (completion latency is inside the RX buffer-turnaround loop).
 
 ## DMA engine
 

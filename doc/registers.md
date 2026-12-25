@@ -53,38 +53,9 @@ instead hashes the enabled 32-bit `EXTRACT` windows, and `steer_en=0`
 restores pure round-robin. Driver `get_rxnfc`/`set_rxnfc` programs the six
 standard flow masks; see `doc/ethtool.md`.
 
-**Queue-count measurement (2026-12-09, jumbo MSS 8900, one build with
-`-DNKL_NRXQ=1 -DNKL_NTXQ=1`):**
-
-| | RX `-P1` | RX `-P4` | RX `-P8` | TX `-P1` | TX `-P8` |
-|---|---|---|---|---|---|
-| 4 queues (1:1 cores) | 3.6–4.0 Gbps | — | 7.01–7.12 Gbps | 4.57–4.61 Gbps | 8.24 Gbps |
-| **1 queue** | **5.4–6.0 Gbps** | **7.22 Gbps** | 7.05–7.10 Gbps | 4.77 Gbps | **3.95 Gbps** |
-
-That is the opposite of the intuitive reading, so keep it in mind before
-touching the queue count:
-
-- **RX gets nothing from four queues.** Aggregate is identical (both stack
-  bound at ~7 Gbps) and a single flow is ~50 % *slower* on four queues,
-  because per-frame round-robin splits one flow over four NAPI contexts:
-  per-flow GRO cannot merge and the flow is reordered across CPUs. One
-  queue keeps a flow on one core and leaves room in the other three for the
-  application (cpu0 99 %, others 41–56 % during a 7 Gbps `-P8` run).
-- **TX does need four queues** for aggregate (`-P8` 8.24 vs 3.95 Gbps — all
-  flows hash to one queue and one core); single-flow is the same either way.
-
-Consequences, in order of cost:
-
-1. **Cheapest: drop the RX queue count** (`-DNKL_NRXQ=1`, or 2 for small-
-   packet headroom). Same aggregate, +50 % single-flow RX, fewer QP rows /
-   BRAM (matters for the K70T downsize). Nothing else in the driver assumes
-   four.
-2. **Flow affinity is now implemented** with PHV-time L3/L4 RSS. Re-measure
-   single-flow GRO and multi-flow distribution before changing queue count.
-3. Pure round-robin remains available with `steer_en=0` for diagnostics.
-
-The "2 % UDP reordering / ~0.4 % TCP retransmits" note above is the same
-effect seen from the wire side.
+RX runs 4 queues with PHV-time RSS flow pinning so each flow stays on one
+NAPI context; pure round-robin remains available via `steer_en=0` for
+diagnostics. TX uses 4 queues for multi-stream aggregate throughput.
 
 Queue window (`qid = addr[7:6]`, `reg = addr[5:2]`):
 

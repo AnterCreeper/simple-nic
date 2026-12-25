@@ -3,7 +3,7 @@
 10GbE NIC on the Xilinx Kria KR260 (`xck26-sfvc784`, K26 Zynq UltraScale+):
 Linux netdev driver, TX/RX checksum offload, RSS queue steering, and SFP+ I2C
 EEPROM access. PS controls PL over `M_AXI_HPM0_FPD`; PL DMA moves frames over
-`S_AXI_HP0_FPD` (no PCIe). Hardware-verified up to **9.9 Gbps** jumbo TX.
+`S_AXI_HP0_FPD` (no PCIe).
 
 The repository is **self-contained**: IP blocks and their RTL generators are
 vendored under `ip/`, and XLS mover cores are pre-generated under `rtl/xls/`.
@@ -11,7 +11,7 @@ Neither SiliconAIO nor XLS is needed to build or simulate.
 
 Docs: [architecture](doc/architecture.md) · [driver](doc/driver.md) ·
 [register map](doc/registers.md) · [ethtool](doc/ethtool.md) ·
-[hardware benchmarks & gotchas](doc/hardware-notes.md) ·
+[hardware notes & gotchas](doc/hardware-notes.md) ·
 [prebuilt kit](prebuilt/README.md)
 
 ## Quick start (prebuilt kit, no Vivado needed)
