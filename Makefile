@@ -37,7 +37,7 @@ XLS_DSLX_STDLIB ?= $(XLS_ROOT)/xls/dslx/stdlib
 XLS_DELAY_MODEL ?= unit
 XLS_PIPELINE_STAGES ?= 2
 
-.PHONY: help all stage xls sim bit bit-local gen gen-local dtbo deploy clean
+.PHONY: help all stage xls sim bit bit-local gen gen-local dtbo deploy deploy-prebuilt clean
 
 help:
 	@printf '%s\n' 'simple-nic: KR260 10G NIC (PL RTL + Linux driver)'
@@ -49,7 +49,8 @@ help:
 	@printf '%s\n' '  make bit        full Vivado bitstream build on BUILD_HOST (ssh/rsync)'
 	@printf '%s\n' '  make gen        Vivado block-design generation check on BUILD_HOST'
 	@printf '%s\n' '  make dtbo       device-tree overlay only'
-	@printf '%s\n' '  make deploy     dtbo + bit.bin + shell.json to the board (KRIA_HOST)'
+	@printf '%s\n' '  make deploy     build dtbo + use build/vivado bit.bin to deploy (needs make bit)'
+	@printf '%s\n' '  make deploy-prebuilt  one-click deploy of the checked-in prebuilt/ kit'
 	@printf '%s\n' '  make xls        regenerate rtl/xls/*.sv from rtl/*.x (needs XLS)'
 	@printf '%s\n' ''
 	@printf '%s\n' 'Overridable knobs: PYTHON, VIVADO, BUILD_HOST, BUILD_DIR, KRIA_HOST,'
@@ -246,6 +247,11 @@ sim: stage
 dtbo:
 	mkdir -p build
 	dtc -I dts -O dtb -o build/$(APP).dtbo dts/$(APP).dtsi
+
+# One-click deployment of the prebuilt kit (no Vivado needed). Override
+# KRIA_HOST=user@board and optionally KRIA_KEY=/path/to/key.
+deploy-prebuilt:
+	KRIA_KEY="$(KRIA_KEY)" ./prebuilt/deploy.sh $(KRIA_HOST)
 
 # Stages the app on kria; the privileged steps (copy into
 # /lib/firmware/xilinx, xmutil loadapp) need sudo on kria and are printed,

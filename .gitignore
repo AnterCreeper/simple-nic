@@ -7,6 +7,7 @@ __pycache__/
 .pytest_cache/
 *.o
 *.ko
+!prebuilt/nkl_nic.ko
 *.mod
 *.mod.c
 *.cmd

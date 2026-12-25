@@ -115,6 +115,8 @@ needed to build or simulate the design.
 - `doc/ethtool.md` — ethtool/netdev statistics contract
 - `scripts/sync_checkpoint.py`, `CHECKPOINT.json` — upstream checkpoint
   sync tool and per-file provenance manifest (see below)
+- `prebuilt/` — checked-in ready-to-load bitstream + dtbo + `shell.json` +
+  kernel driver and one-click deploy script (see `prebuilt/README.md`)
 
 ## Requirements
 
@@ -144,6 +146,20 @@ explicit `BUILD_HOST=user@host` (or use `bit-local` / `gen-local`). `BUILD_DIR`
 (default `/tmp/simple-nic-build`) is a directory on the *remote* `BUILD_HOST`.
 
 ## Build, deploy, run
+
+**No Vivado? Use the prebuilt kit** (`prebuilt/` holds the timing-closed,
+hardware-verified bitstream + matching `.dtbo` + `shell.json` + a prebuilt
+`nkl_nic.ko` for kernel `6.8.0-1036-xilinx` with on-board rebuild fallback):
+
+```sh
+./prebuilt/deploy.sh ubuntu@<board-ip>             # or make deploy-prebuilt KRIA_HOST=...
+./prebuilt/deploy.sh --dry-run ubuntu@<board-ip>   # verify checksums/kernel only
+./prebuilt/deploy.sh --local                       # run directly on the board
+```
+
+See `prebuilt/README.md` for provenance, SHA-256s and reload-safety details.
+
+Build from source:
 
 ```sh
 make stage        # stage vendored IP RTL + pre-generated movers into build/assets/
