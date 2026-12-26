@@ -15,8 +15,10 @@
 // with xgmii_rst as its reset. The RX stream has no backpressure, so the
 // FIFO drains to empty every interframe gap. rx_clk/rx_rst stay internal.
 // clk_stable is the wrapper's both-directions-reset-done; the register
-// interface is held in reset (xgmii_rst) while clk_stable is low; bus
-// writes issued before that complete once the clock is stable.
+// interface is held in reset (xgmii_rst) only while tx_reset_done is low
+// (or external rst is asserted), so an RX-only datapath reset does not
+// wipe SERDES_CTRL, GT_ANALOG, MAC_CTRL, or MAC counters. rx_clk/rx_rst
+// stay internal.
 //
 // Register layer: one axil_regmap shell owns the whole management map
 // (bus handshakes + DFF rows + snoop notifications). The row space maps
@@ -208,11 +210,15 @@ pma10_us_gt #(
     .gt_rx_hdr_swap_i(gt_rx_hdr_swap)
 );
 
-// Resets: async assert while the clock is not stable, synchronous
-// deassert per domain (same shape as macphy40_top, once per clock).
+// Resets: tx_rst_sync (xgmii_rst, which drives the AXI4-Lite shell,
+// MAC/PCS TX, and user clock export) depends only on tx_reset_done and
+// rst, NOT on rx_reset_done. A link-loss / watchdog RX datapath reset
+// therefore resets only the RX domain (rx_rst_sync -> phy10/mac10 RX and
+// macphy10_rx_cdc), preserving SERDES_CTRL, GT_ANALOG, MAC_CTRL, MAC
+// counters, and any downstream host datapath tied to xgmii_rst.
 reg [2:0] tx_rst_sync;
-always @(posedge tx_clk or negedge clk_stable) begin
-    if (!clk_stable) tx_rst_sync <= 3'b111;
+always @(posedge tx_clk or negedge tx_reset_done) begin
+    if (!tx_reset_done) tx_rst_sync <= 3'b111;
     else tx_rst_sync <= {tx_rst_sync[1:0], rst};
 end
 reg [2:0] rx_rst_sync;
@@ -348,21 +354,39 @@ mac10_regs mac (
 // Move it into the user tx_clk so the whole user interface is single-clock.
 wire [73:0] rx_cdc_dout;   // {err, tlast, tkeep[7:0], tdata[63:0]}
 wire        rx_cdc_empty;
+wire        rx_cdc_rst_active;
 
 macphy10_rx_cdc #(.DATA_WIDTH(74), .ADDR_WIDTH(4)) rx_cdc (
-    .wr_clk  (rx_clk_i),
-    .wr_rst  (rx_rst),
-    .wr_en   (mac_rx_tvalid),
-    .wr_data ({mac_rx_err, mac_rx_tlast, mac_rx_tkeep, mac_rx_tdata}),
-    .rd_clk  (tx_clk),
-    .rd_rst  (xgmii_rst),
-    .rd_en   (1'b1),
-    .rd_data (rx_cdc_dout),
-    .rd_empty(rx_cdc_empty)
+    .wr_clk       (rx_clk_i),
+    .wr_rst       (rx_rst),
+    .wr_en        (mac_rx_tvalid),
+    .wr_data      ({mac_rx_err, mac_rx_tlast, mac_rx_tkeep, mac_rx_tdata}),
+    .rd_clk       (tx_clk),
+    .rd_rst       (xgmii_rst),
+    .rd_en        (1'b1),
+    .rd_data      (rx_cdc_dout),
+    .rd_empty     (rx_cdc_empty),
+    .rd_rst_active(rx_cdc_rst_active)
 );
 
-assign {rx_err, rx_axis_tlast, rx_axis_tkeep, rx_axis_tdata} = rx_cdc_dout;
-assign rx_axis_tvalid = !rx_cdc_empty;
+// Close an interrupted RX frame with one {rx_err=1, tlast=1} beat when
+// macphy10_rx_cdc enters its reset barrier mid-frame (e.g. RX datapath
+// reset during link loss), so downstream store-and-forward buffers never
+// splice the next post-recovery frame onto a truncated half-frame.
+reg rx_in_frame_tx = 1'b0;
+always @(posedge tx_clk) begin
+    if (xgmii_rst)
+        rx_in_frame_tx <= 1'b0;
+    else if (!rx_cdc_empty)
+        rx_in_frame_tx <= !rx_cdc_dout[72];  // !tlast
+    else if (rx_in_frame_tx && rx_cdc_rst_active)
+        rx_in_frame_tx <= 1'b0;
+end
+
+wire rx_abort_beat = rx_in_frame_tx && rx_cdc_rst_active;
+assign {rx_err, rx_axis_tlast, rx_axis_tkeep, rx_axis_tdata} =
+    rx_abort_beat ? {1'b1, 1'b1, 8'd0, 64'd0} : rx_cdc_dout;
+assign rx_axis_tvalid = rx_abort_beat || !rx_cdc_empty;
 
 // ---- board-LED status shaping (tx_clk domain) -------------------------
 // Mechanism here, time constants from the LINK_DEBOUNCE_BITS /

@@ -75,11 +75,11 @@
     },
     "eth-if10": {
       "files": {
-        "rtl/macphy10_rx_cdc.sv": "20dc813703fca12647b1cbf14a468a16210b995bd64070bb8118edf668de736a",
-        "rtl/macphy10_top.sv": "a0b1472a21554a7bc74b1cb0ae04b9860cd9d17a14f27482868571943c8cdba3"
+        "rtl/macphy10_rx_cdc.sv": "9070819ed99846f6418877a0b27bfcf297bb8ae5d02e98da69f5314a323450d1",
+        "rtl/macphy10_top.sv": "e93f8cf7a50e2baacfbfe9487ba7f30a7c5092a45801e075181de332bce4f25d"
       },
       "upstream_asset": "assets/eth-if10",
-      "upstream_commit": "09eae3e6da885c95a827efc88a927e6f77524b31",
+      "upstream_commit": "2e52b4465c4f4171fd64e25b48f0b38080ed713e",
       "upstream_dirty": []
     },
     "eth-macphy10": {
@@ -103,21 +103,21 @@
         "rtl/eth_phy_10g_tx_if.v": "e652eca4a8c168fb536d4696a8927d75245df62d959e07af46be69f8cd7e1a8e",
         "rtl/lfsr.v": "5502c8203b0dfc7246c1a2de93e60c199ded3c1d7840b106350d714f72a9a079",
         "rtl/mac10.v": "11710349496223a300c3ccd1b4747d857f77d8b055f06faa3785ac72023d9613",
-        "rtl/mac10_regs.v": "285f0f40a9d35980040e97c7100e7dc0c719a44725086f205dd22f2e5f32a098",
+        "rtl/mac10_regs.v": "6db28ab786b3b73c4dffcb1d95d061abf58643d76de44e1792f04a77b82847b6",
         "rtl/mac_ctrl_rx.v": "b5c0eda334c078518adb5fb7db324ae966ebddba0031bc91cedd32b831137fb1",
         "rtl/mac_ctrl_tx.v": "48202a9a8f4b4e9688a4a0eac9dfe7492825be9f1f54a77590008db851b391c1",
         "rtl/mac_pause_ctrl_rx.v": "4b8d5d985fe5e7d3ec28f0c70a8c212fb7b3df6548cbf4dcaac2473a23b24a57",
         "rtl/mac_pause_ctrl_tx.v": "c5de52ceae4cf7c048262132191b1e4c366deca15d931e4703f6a05eff789c5a",
         "rtl/phy10.v": "781d5bb4f6b9a396eacd098ce4b243bb2c31c3c76c9a21d891d08a01848fb721",
-        "rtl/phy10_regs.v": "47ec2f0003f534ee6e03788e66b9c744f58958a693951c183dc6a57fd676461e",
+        "rtl/phy10_regs.v": "5b93e1970db2b1ec44d80feb2a3209f45b8f8d0d98e1975990c9be2417d43917",
         "rtl/pma/pma10_us_gt.v": "0271beb560eded9e87c2cfd31ccfb416440f9952f0761a073eceb2e0d2d57629",
         "rtl/pma/us_gth/gt_10ge.tcl": "b029a5012516de3649def6bfa1dfc4a0cb5ac96f29ff2a7c9c906814b1ccacc9",
         "rtl/xgmii_baser_dec_64.v": "f65a860e7d38e6ca77a90dcb98718a6ee50d5ebfe55b262320c6d9f78e481eb6",
         "rtl/xgmii_baser_enc_64.v": "588a0871d72fe7350636e404fb3345c8659d94ee79b97abbd9feb81e447b7696",
-        "sim/pma10_us_gt_stub.v": "95a304aceb43a6043c0e1e9d96a01aa2c672ce9de740e3c8d4164edd0312b2c7"
+        "sim/pma10_us_gt_stub.v": "f72f29639742a53545b0ee369f44c63b2886baf47ca35905048ece26726c9bb0"
       },
       "upstream_asset": "assets/eth-macphy10",
-      "upstream_commit": "09eae3e6da885c95a827efc88a927e6f77524b31",
+      "upstream_commit": "2e52b4465c4f4171fd64e25b48f0b38080ed713e",
       "upstream_dirty": []
     },
     "i2c-host": {

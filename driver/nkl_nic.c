@@ -97,6 +97,9 @@ struct nkl_buf {
 #define GT_ANALOG       0x08      /* [19:15]=maincursor [14:10]=diffctrl */
 #define GT_STATUS       0x0C      /* [4:0]=tx/rx rst_done+clk+cdr stable */
 #define MAC_CTRL        0x40      /* [0]=tx_en [1]=rx_en */
+
+#define NKL_SERDES_CTRL_DEF 0x00000f00U
+#define NKL_GT_ANALOG_DEF   0x00063000U
 #define MAC_STATUS      0x44      /* [0]=tx_busy [1]=rx_busy ... */
 #define MAC_TX_FRAMES   0x48
 #define MAC_RX_FRAMES   0x4C
@@ -1301,13 +1304,13 @@ drop:
 /* Bring up macphy10_top through its AXI-Lite CDC window (0xE000). The
  * asset's GT registers reset to 0, so KR260 gearbox bit-order and analog
  * defaults must be written before enabling the MAC. */
-static int nkl_macphy_init(struct nkl_nic *priv)
+static int nkl_macphy_cfg(struct nkl_nic *priv, u32 mac_ctrl)
 {
     int i;
     u32 st = 0;
 
-    nkl_wr(priv, MACPHY + SERDES_CTRL, 0x00000f00);
-    nkl_wr(priv, MACPHY + GT_ANALOG,   0x00063000);
+    nkl_wr(priv, MACPHY + SERDES_CTRL, NKL_SERDES_CTRL_DEF);
+    nkl_wr(priv, MACPHY + GT_ANALOG,   NKL_GT_ANALOG_DEF);
     for (i = 0; i < 1000; i++) {
         st = nkl_rd(priv, MACPHY + GT_STATUS);
         if ((st & 0x1f) == 0x1f)
@@ -1316,8 +1319,13 @@ static int nkl_macphy_init(struct nkl_nic *priv)
     }
     if ((st & 0x1f) != 0x1f)
         dev_warn(priv->dev, "GT_STATUS=0x%08x before MAC enable\n", st);
-    nkl_wr(priv, MACPHY + MAC_CTRL, 0x3);
+    nkl_wr(priv, MACPHY + MAC_CTRL, mac_ctrl);
     return 0;
+}
+
+static int nkl_macphy_init(struct nkl_nic *priv)
+{
+    return nkl_macphy_cfg(priv, 0x3);
 }
 
 static int nkl_wait_link(struct nkl_nic *priv)
@@ -1792,7 +1800,7 @@ static void nkl_recover_restore(struct nkl_nic *priv, bool tx_ok)
     int q;
 
     nkl_rss_apply(priv);
-    nkl_wr(priv, MACPHY + MAC_CTRL, tx_ok ? 0x3 : 0x2);
+    nkl_macphy_cfg(priv, tx_ok ? 0x3 : 0x2);
     if (nkl_wait_link(priv))
         dev_warn(priv->dev, "recover: link did not come back\n");
 
@@ -2028,7 +2036,28 @@ static void nkl_link_work(struct work_struct *work)
     struct nkl_nic *priv = container_of(to_delayed_work(work),
                                         struct nkl_nic, link_work);
     struct net_device *ndev = priv->ndev;
-    bool up = !!(nkl_rd(priv, NICW + NIC_STATUS) & (1 << 5));
+    bool up;
+
+    /* Guard against a full PMA/tx_clk reset clearing the macphy10_top
+     * register shell (bit-order, analog tuning, and MAC enable). */
+    if (!READ_ONCE(priv->recovering) && netif_running(ndev)) {
+        u32 want_mac = priv->tx_degraded ? 0x2 : 0x3;
+        u32 sc = nkl_rd(priv, MACPHY + SERDES_CTRL);
+        u32 ga = nkl_rd(priv, MACPHY + GT_ANALOG);
+        u32 mc = nkl_rd(priv, MACPHY + MAC_CTRL);
+
+        if (sc != NKL_SERDES_CTRL_DEF || ga != NKL_GT_ANALOG_DEF ||
+            (mc & want_mac) != want_mac) {
+            dev_warn_ratelimited(priv->dev,
+                                 "macphy config lost (serdes=0x%08x "
+                                 "analog=0x%08x mac_ctrl=0x%08x); "
+                                 "reinitializing\n",
+                                 sc, ga, mc);
+            nkl_macphy_cfg(priv, want_mac);
+        }
+    }
+
+    up = !!(nkl_rd(priv, NICW + NIC_STATUS) & (1 << 5));
 
     if (up && !netif_carrier_ok(ndev)) {
         netif_carrier_on(ndev);
@@ -3207,7 +3236,38 @@ static int nkl_nic_remove(struct platform_device *pdev)
     struct device *dev = &pdev->dev;
     int i, q;
 
+    nkl_global = NULL;
     unregister_netdev(priv->ndev);
+    cancel_delayed_work_sync(&priv->link_work);
+    cancel_work_sync(&priv->reset_work);
+
+    /* Quiesce PL DMA before freeing rings/pages so no late fetch or
+     * completion hits freed host memory during rmmod or xmutil unloadapp. */
+    if (nkl_rd(priv, NICW + NIC_MAGIC_OFF) == NIC_MAGIC) {
+        nkl_wr(priv, MACPHY + MAC_CTRL, 0x0);
+        nkl_wr(priv, NICW + NIC_PAUSE_CTRL, PAUSE_PHV_RX);
+        for (i = 0; i < 5000; i++) {
+            if (!(nkl_rd(priv, NICW + NIC_PAUSE_STAT) & PAUSE_RX_BUSY))
+                break;
+            udelay(10);
+        }
+        nkl_wr(priv, NICW + NIC_PAUSE_CTRL,
+               PAUSE_PHV_RX | PAUSE_SINK_RX | PAUSE_SINK_TX);
+        for (i = 0; i < 5000; i++) {
+            u32 st = nkl_rd(priv, NICW + NIC_PAUSE_STAT);
+
+            if ((st & (PAUSE_TX_DRAINED | PAUSE_RX_DRAINED)) ==
+                (PAUSE_TX_DRAINED | PAUSE_RX_DRAINED))
+                break;
+            udelay(10);
+        }
+        for (q = 0; q < NKL_NTXQ; q++)
+            nkl_qctl(priv, TXW + q * Q_STRIDE, NKL_QCTL_RESET);
+        for (q = 0; q < NKL_NRXQ; q++)
+            nkl_qctl(priv, RXW + q * Q_STRIDE, NKL_QCTL_RESET);
+        nkl_wr(priv, NICW + NIC_PAUSE_CTRL, 0);
+    }
+
     for (q = 0; q < NKL_NRXQ; q++)
         netif_napi_del(&priv->rxq[q].napi);
     for (q = 0; q < NKL_NTXQ; q++)

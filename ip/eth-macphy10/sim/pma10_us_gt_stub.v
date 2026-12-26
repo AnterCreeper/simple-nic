@@ -93,16 +93,17 @@ module pma10_us_gt #(
     assign rx_rst = 1'b0;
 
     assign gtpowergood    = 1'b1;
-    assign tx_reset_done  = 1'b1;
-    assign rx_reset_done  = 1'b1;
     assign rx_cdr_stable  = 1'b1;
 
-    // clk_stable rises a few user-clock edges after time 0, mirroring the
-    // real reset controller so macphy10_top's reset-sync sees a real edge.
+    // tx_reset_done / rx_reset_done / clk_stable rise a few user-clock
+    // edges after time 0, mirroring the real reset controller so
+    // macphy10_top's reset-syncs see real edges.
     reg [3:0] stable_q = 4'd0;
     always @(posedge rx_clk)
         if (!stable_q[3]) stable_q <= stable_q + 4'd1;
-    assign clk_stable = stable_q[3];
+    assign tx_reset_done = stable_q[3];
+    assign rx_reset_done = stable_q[3];
+    assign clk_stable    = stable_q[3];
 
     // Behavioral serial loopback so the PCS/PMA boundary is live.
     assign rx_data = tx_data;

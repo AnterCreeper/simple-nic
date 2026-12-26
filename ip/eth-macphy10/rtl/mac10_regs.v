@@ -145,13 +145,13 @@ module mac10_regs (
             tx_frames_q <= tx_frames_q + 32'd1;
     end
 
-    // RX done pulses -> rx_clk-domain toggles
-    reg rx_frames_tog, rx_err_tog;
+    // RX done pulses -> rx_clk-domain toggles. Intentionally NOT reset by
+    // rx_rst so an RX-only datapath reset (e.g. link-loss watchdog retrain)
+    // cannot inject a phantom toggle edge into the running tx_clk domain;
+    // rx_evt_arm on tx_clk establishes the baseline on tx_rst release.
+    reg rx_frames_tog = 1'b0, rx_err_tog = 1'b0;
     always @(posedge rx_clk) begin
-        if (rx_rst) begin
-            rx_frames_tog <= 1'b0;
-            rx_err_tog    <= 1'b0;
-        end else begin
+        if (!rx_rst) begin
             if (stat_rx_frame_done)     rx_frames_tog <= ~rx_frames_tog;
             if (stat_rx_err_frame_done) rx_err_tog    <= ~rx_err_tog;
         end
@@ -169,10 +169,10 @@ module mac10_regs (
     //   until that baseline exists. Every toggle sampled from the second
     //   post-release edge onward is counted; the only ambiguous window is
     //   one tx_clk period, far shorter than a minimum frame.
-    // - rx_rst must not be asserted without tx_rst: resetting the source
-    //   toggle while this side keeps running is itself an edge. The
-    //   integration tops assert both resets from the same clk_stable /
-    //   rst sources, and release them per domain.
+    // - rx_rst may also be asserted on its own (e.g. GT RX datapath reset
+    //   while tx_clk keeps running): rx_frames_tog and rx_err_tog hold
+    //   their values across rx_rst and only suppress new toggles while
+    //   rx_rst is high, so no phantom edge can occur.
     reg [1:0] rx_frames_sync, rx_err_sync;
     reg       rx_frames_prev, rx_err_prev;
     reg [1:0] rx_evt_arm;

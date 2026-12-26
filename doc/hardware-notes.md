@@ -6,13 +6,23 @@ Current `prebuilt/` bitstream on KR260 (`xck26-sfvc784-2LV-c`, kernel
 `6.8.0-1036-xilinx`):
 
 - Bitstream SHA-256:
-  `8fa6d0fd080017030cde85c5b28d025253c44aa9c5bf64fda6cedfe3d90e0d3c`
-- Vivado 2022.2: setup `WNS = +0.291 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
+  `4e8863e290c58a7b6ed00f2ccbf55785813baa3160a9886e68d0a2a7e7e9c5a8`
+- Vivado 2022.2: setup `WNS = +0.221 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
   `THS = 0`, `WPWS = +0.460 ns` (all clocks; `All user specified timing constraints are met`).
 - `ethtool -t` passes; TX/RX checksum offloads enabled; SFP+ EEPROM readable
   via `ethtool -m`; ICMP 20/20 to peer (0.155 ms avg); 256 MiB bidirectional
   random TCP MD5 integrity check passes bit-for-bit at both MTU 1500 and
   MTU 8972 (TX and RX, 64 MiB each).
+- **10G link-drop / RX-reset auto-recovery verified** (`eth-if10`/`eth-macphy10`
+  `xgmii_rst` decoupled from `rx_reset_done` + `macphy10_rx_cdc` mid-frame abort
+  + driver `nkl_macphy_cfg` self-heal and `nkl_nic_remove` DMA quiesce): 450 ms
+  continuous RX watchdog reset storm (`6,792` `rx_reset_done=0` samples,
+  `39,734` `link_up=0` samples) saw `0` `tx_reset_done` drops, `0` `MAC_CTRL`
+  clears, and `0` MAC counter resets; 5/5 drop/replug cycles auto-recovered in
+  0–10 ms with `ibuf_free=256/256`, `recover_count=0`, `needs_reload=0`,
+  `ethtool -t` PASS, and 10/10 ICMP echo replies. Clean `rmmod nkl_nic` ->
+  `xmutil unloadapp`/`loadapp` -> `insmod` verified even after a forced
+  full PMA reset (`r1.0.15`).
 - Jumbo TCP (`-M 8900`): **7.73 Gbps TX** (`-P1`, 0 retr), **9.90 Gbps TX**
   (`-P4`, 0 retr, 10GbE wire rate), **6.86–6.89 Gbps RX** (`-P1`),
   **9.91 Gbps RX** (`-P4`, 10GbE wire rate), with zero TCP/IP checksum errors,
@@ -115,7 +125,7 @@ Routed build of the current bitstream (Vivado 2022.2, `xck26-sfvc784-2LV-c`):
 
 | LUT as Logic | Slice Registers | RAMB36 / RAMB18 | URAM | DSP | Setup WNS |
 |---|---|---|---|---|---|
-| 42,502 (36.29 %) | 37,159 (15.86 %) | 30.5 tiles | 4 | 1 | +0.291 ns |
+| 42,503 (36.29 %) | 37,168 (15.87 %) | 30.5 tiles | 4 | 1 | +0.221 ns |
 
 Both packet pools are symmetric (`256 blocks x 8 words x 128b = 32 KiB`,
 one 2-URAM payload macro each). Egress additionally keeps a per-frame

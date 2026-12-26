@@ -40,7 +40,8 @@ module macphy10_rx_cdc #(
     input  wire                  rd_rst,
     input  wire                  rd_en,
     output wire [DATA_WIDTH-1:0] rd_data,
-    output wire                  rd_empty
+    output wire                  rd_empty,
+    output wire                  rd_rst_active
 );
 
 localparam integer DEPTH = (1 << ADDR_WIDTH);
@@ -144,8 +145,9 @@ wire rd_do = rd_en && !rd_ptr_empty && rd_ready;
 wire wr_full_val = (wr_gray_nxt ==
     {~rd_gray_s2[ADDR_WIDTH:ADDR_WIDTH-1], rd_gray_s2[ADDR_WIDTH-2:0]});
 
-assign rd_empty = !rd_ready || rd_ptr_empty;
-assign rd_data  = mem[rd_bin[ADDR_WIDTH-1:0]];
+assign rd_empty      = !rd_ready || rd_ptr_empty;
+assign rd_rst_active = !rd_ready;
+assign rd_data       = mem[rd_bin[ADDR_WIDTH-1:0]];
 
 always @* begin
     wr_bin_nxt  = wr_bin  + {{ADDR_WIDTH{1'b0}}, wr_do};

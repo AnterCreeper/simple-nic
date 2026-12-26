@@ -417,7 +417,14 @@ module phy10_regs (
     end
 
     // ================= rx_clk status domain =================
-    // toggle edge detect (3ff) for the COR strobes
+    // toggle edge detect (3ff) for the COR strobes; cor_arm suppresses
+    // spurious edges when rx_rst releases while a tx_clk toggle is high.
+    reg [2:0] cor_arm = 3'b000;
+    always @(posedge rx_clk) begin
+        if (rx_rst) cor_arm <= 3'b000;
+        else        cor_arm <= {cor_arm[1:0], 1'b1};
+    end
+
     reg [2:0] sync_txdis = 3'b000, sync_pcs_ctrl1 = 3'b000,
               sync_pcs_stat2 = 3'b000, sync_pcs_stat = 3'b000,
               sync_tptn = 3'b000;
@@ -436,11 +443,11 @@ module phy10_regs (
             sync_tptn      <= {sync_tptn[1:0], tgl_tptn};
         end
     end
-    wire rd_txdis_r     = sync_txdis[2]     ^ sync_txdis[1];
-    wire rd_pcs_ctrl1_r = sync_pcs_ctrl1[2] ^ sync_pcs_ctrl1[1];
-    wire rd_pcs_stat2_r = sync_pcs_stat2[2] ^ sync_pcs_stat2[1];
-    wire rd_pcs_stat_r  = sync_pcs_stat[2]  ^ sync_pcs_stat[1];
-    wire rd_tptn_r      = sync_tptn[2]      ^ sync_tptn[1];
+    wire rd_txdis_r     = cor_arm[2] && (sync_txdis[2]     ^ sync_txdis[1]);
+    wire rd_pcs_ctrl1_r = cor_arm[2] && (sync_pcs_ctrl1[2] ^ sync_pcs_ctrl1[1]);
+    wire rd_pcs_stat2_r = cor_arm[2] && (sync_pcs_stat2[2] ^ sync_pcs_stat2[1]);
+    wire rd_pcs_stat_r  = cor_arm[2] && (sync_pcs_stat[2]  ^ sync_pcs_stat[1]);
+    wire rd_tptn_r      = cor_arm[2] && (sync_tptn[2]      ^ sync_tptn[1]);
 
     // ================= latched status (rx_clk) =================
     // live aggregates
