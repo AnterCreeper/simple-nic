@@ -6,13 +6,30 @@ Current `prebuilt/` bitstream on KR260 (`xck26-sfvc784-2LV-c`, kernel
 `6.8.0-1036-xilinx`):
 
 - Bitstream SHA-256:
-  `4e8863e290c58a7b6ed00f2ccbf55785813baa3160a9886e68d0a2a7e7e9c5a8`
-- Vivado 2022.2: setup `WNS = +0.221 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
-  `THS = 0`, `WPWS = +0.460 ns` (all clocks; `All user specified timing constraints are met`).
-- `ethtool -t` passes; TX/RX checksum offloads enabled; SFP+ EEPROM readable
-  via `ethtool -m`; ICMP 20/20 to peer (0.155 ms avg); 256 MiB bidirectional
-  random TCP MD5 integrity check passes bit-for-bit at both MTU 1500 and
-  MTU 8972 (TX and RX, 64 MiB each).
+  `67177394cbeb6e26c27e8145bf37112895f9c5f5b00d67cb6f4b83d1cc1d805d`
+- Vivado 2022.2: setup `WNS = +0.434 ns`, `TNS = 0`, hold `WHS = +0.010 ns`,
+  `THS = 0`, `WPWS = +0.472 ns` (all clocks; `All user specified timing constraints are met`).
+  Utilization: `43,750 LUT` (37.35%), `37,552 FF` (16.03%), `30.5 BRAM` (21.18%),
+  `4 URAM` (6.25%), `2 DSP` (0.16%).
+- **Unified RD/WR `pcie-bench`-style AXI DMA probe** (`ethtool -t eth2` 6/6 PASS,
+  `16..1024 B`, unaligned sizes with 16 B-aligned write-probe stride, `fixed_addr`,
+  `relax`, depth `1..32`, single-line percentiles + full `log2` histogram):
+  - Latency (`128 B`, `n=64`): RD `min=330 p50=350 p99=350 max=350 avg=349 ns`
+    (`[320..630]=64`); WR `min=p50=p99=max=avg=250 ns` (`[160..310]=64`).
+    Size sweep `p50` (`16/64/128/256/512/1024 B`): RD `280/310/350/410/590/890 ns`;
+    WR `170/200/250/350/510/830 ns`.
+  - Saw-tooth BW (`dep=16`, `16/64/65/128/129/255/256/512/1024 B`):
+    RD `519/1584/1289/1594/1429/1508/1597/1597/1597 MB/s` (99.8% of 1600 MB/s peak);
+    WR `398/912/807/1162/1068/1341/1346/1461/1526 MB/s` (`beats + 3` cyc/op).
+  - Depth sweep (`128 B x 1024`, `dep=1/2/4/8/16/32`):
+    RD `359/717/1415/1581/1594/1594 MB/s`; WR `492/983/1162/1162/1162/1162 MB/s`.
+  - Fixed-address vs sequential (`128 B x 1024`, `dep=16`): identical
+    (`RD 1594 MB/s`, `WR 1162 MB/s`).
+  - Post-probe health: ICMP 10/10 (`0.214 ms` avg, `0.165 ms` min),
+    `recover_count=0`, `needs_reload=0`, `sq_err=0`, `dma_err=0`, `ibuf_free=256`.
+- Earlier baseline (`4e8863e2...`) verified TX/RX checksum offloads, SFP+ EEPROM
+  via `ethtool -m`, ICMP 20/20 (0.155 ms avg), and 256 MiB bidirectional random
+  TCP MD5 integrity check at both MTU 1500 and MTU 8972.
 - **10G link-drop / RX-reset auto-recovery verified** (`eth-if10`/`eth-macphy10`
   `xgmii_rst` decoupled from `rx_reset_done` + `macphy10_rx_cdc` mid-frame abort
   + driver `nkl_macphy_cfg` self-heal and `nkl_nic_remove` DMA quiesce): 450 ms

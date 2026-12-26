@@ -114,6 +114,14 @@ module nic_rx_mover_wb #
     // re-armed pair serves every frame out of stale records — the driver
     // discards those completions, so no repost ever happens and RX stays
     // dead (measured after a pause/resume with the deep FIFOs).
+    // write-probe sideband from nic_tx_mover_wb (unified TXQ0 probe ABI)
+    input  wire         wr_prb_vld,
+    output wire         wr_prb_rdy,
+    input  wire [127:0] wr_prb_data,
+    output wire         wr_prb_cpl_vld,
+    input  wire         wr_prb_cpl_rdy,
+    output wire [127:0] wr_prb_cpl_data,
+
     input  wire         flush,
     output wire [31:0]  flush_cnt
 );
@@ -444,6 +452,20 @@ nic_rx_mover_core core (
     ._cpl_s_ready(core_cpl_ready)
 );
 
+// ---- AXI write probe declarations (driven by sideband from tx_mover) ----
+localparam PR_IDLE = 2'd0, PR_RUN = 2'd1, PR_CPL = 2'd2;
+reg [1:0]  prb_state;
+wire       probe_active = (prb_state != PR_IDLE);
+wire       prb_req_vld;
+wire [63:0] prb_addr_w;
+wire [10:0] prb_size_w;
+wire       prb_relax_w;
+wire       prb_dat_vld;
+wire [BEAT_BYTES*8-1:0] prb_dat_data_w;
+wire [BEAT_BYTES-1:0]   prb_dat_be_w;
+wire       prb_dat_last_w;
+wire       prb_rsp_rdy;
+
 // ---- wr_req skid: 8-deep FWFT of {len[10:0], addr[63:0]}; a pop also
 // releases the oldest unreleased op (reqs and OP commands pair in global
 // issue order across frames) ----
@@ -453,12 +475,12 @@ wire [3:0] req_occ = req_wp - req_rp;
 wire       req_skid_ok = (req_occ <= 4'd4);
 assign core_req_ready = req_skid_ok;
 wire       req_push = core_req_valid && req_skid_ok;
-wire       req_pop  = (req_occ != 4'd0) && wr_req_rdy;
+wire       req_pop  = !probe_active && (req_occ != 4'd0) && wr_req_rdy;
 wire [74:0] req_head = req_q[req_rp[2:0]];
-assign wr_req_addr_o  = req_head[63:0];
-assign wr_req_len_o   = req_head[74:64];
-assign wr_req_relax_o = 1'b1;    // data-class write, RO=1 (attr strategy)
-assign wr_req_vld     = (req_occ != 4'd0);
+assign wr_req_addr_o  = probe_active ? prb_addr_w  : req_head[63:0];
+assign wr_req_len_o   = probe_active ? prb_size_w  : req_head[74:64];
+assign wr_req_relax_o = probe_active ? prb_relax_w : 1'b1;
+assign wr_req_vld     = probe_active ? prb_req_vld : (req_occ != 4'd0);
 
 reg [7:0] reqs_accepted;         // monotonic across frames (mod 256)
 wire [7:0] reqs_acc_next = reqs_accepted + (req_pop ? 8'd1 : 8'd0);
@@ -613,22 +635,24 @@ wire [4:0] beat_words = op_tail ? tail_words : WPBEAT_U5;
 wire [7:0] beat_bytes = op_tail ? op_rem[7:0] : BEAT_BYTES_U8;
 wire       words_avail = (wq_occ >= {1'b0, beat_words});
 wire       beat_vld_w = op_active && op_req_ok && words_avail && !frm_discard;
-wire       beat_fire = beat_vld_w && wr_dat_rdy;
+wire       beat_fire = !probe_active && beat_vld_w && wr_dat_rdy;
 
 // byte-enable mask: low beat_bytes lanes
 wire [BEAT_BYTES-1:0] beat_mask =
     ({BEAT_BYTES{1'b1}}) >> (BEAT_BYTES_U8 - beat_bytes);
 
-assign wr_dat_vld    = beat_vld_w;
+assign wr_dat_vld    = probe_active ? prb_dat_vld : beat_vld_w;
 generate
     if (WPBEAT == 1) begin : g_beat_one
-        assign wr_dat_data_o = wq[wq_rp[4:0]];
+        assign wr_dat_data_o = probe_active ? prb_dat_data_w : wq[wq_rp[4:0]];
     end else begin : g_beat_two
-        assign wr_dat_data_o = {wq[wq_rp[4:0] + 5'd1], wq[wq_rp[4:0]]};
+        assign wr_dat_data_o = probe_active ? prb_dat_data_w :
+                               {wq[wq_rp[4:0] + 5'd1], wq[wq_rp[4:0]]};
     end
 endgenerate
-assign wr_dat_be_o   = beat_mask;
-assign wr_dat_last_o = (op_rem == {3'b0, beat_bytes});
+assign wr_dat_be_o   = probe_active ? prb_dat_be_w   : beat_mask;
+assign wr_dat_last_o = probe_active ? prb_dat_last_w :
+                       (op_rem == {3'b0, beat_bytes});
 
 wire op_done = beat_fire && wr_dat_last_o;
 
@@ -817,8 +841,8 @@ end
 reg [3:0]  rsp_fifo [0:31];
 reg [5:0]  rsp_wp, rsp_rp;
 wire [5:0] rsp_occ = rsp_wp - rsp_rp;
-assign wr_rsp_rdy = (rsp_occ < 6'd32);
-wire       rsp_push = wr_rsp_vld && wr_rsp_rdy;
+assign wr_rsp_rdy = probe_active ? prb_rsp_rdy : (rsp_occ < 6'd32);
+wire       rsp_push = !probe_active && wr_rsp_vld && wr_rsp_rdy;
 wire [3:0] rsp_head = rsp_fifo[rsp_rp[4:0]];
 wire       rsp_head_err   = rsp_head[0];
 wire [2:0] rsp_head_cause = rsp_head[3:1];
@@ -949,11 +973,153 @@ always @(posedge clk) begin
 end
 assign flush_cnt = flush_cnt_r;
 
+// ---- AXI write probe FSM (forwarded from nic_tx_mover_wb) ----
+// Matches TX read probe ABI: addr[63:0], size[13:0] clamped [16,1024],
+// count = 1<<min(lg2,14), depth clamped [1,32], fixed_addr=cookie[24],
+// relax=cookie[25]. Issues pipelined write requests and ordered payloads;
+// times from first accepted wr_req to final wr_rsp.
+reg [63:0] prb_addr;
+reg [10:0] prb_size;
+reg [15:0] prb_count, prb_issued, prb_dat_done, prb_closed;
+reg [5:0]  prb_depth;
+reg        prb_fixed;
+reg        prb_relax_r;
+reg [31:0] prb_cookie;
+reg [31:0] prb_bytes;
+reg [31:0] prb_t0, prb_cycles;
+reg [10:0] prb_dat_rem;
+reg        prb_started;
+reg        prb_err;
+reg [2:0]  prb_cause;
+reg [31:0] prb_cycle_cnt;
+
+wire rx_idle_for_probe = !frm_active && !gath_active && !op_active &&
+                         (req_occ == 4'd0) && (cmd_occ == 4'd0) &&
+                         (pend_occ == 5'd0) && (rsp_occ == 6'd0);
+assign wr_prb_rdy = (prb_state == PR_IDLE) && rx_idle_for_probe;
+wire prb_fire = wr_prb_vld && wr_prb_rdy;
+
+assign prb_req_vld = (prb_state == PR_RUN) &&
+                     (prb_issued < prb_count) &&
+                     ((prb_issued - prb_closed) < {10'd0, prb_depth});
+assign prb_addr_w  = prb_addr;
+assign prb_size_w  = prb_size;
+assign prb_relax_w = prb_relax_r;
+
+wire [10:0] prb_stride = (prb_size + 11'd15) & 11'h7F0;
+wire prb_req_fire = prb_req_vld && wr_req_rdy;
+assign prb_dat_vld = (prb_state == PR_RUN) && (prb_dat_done < prb_issued);
+wire prb_dat_tail = (prb_dat_rem <= BEAT_BYTES_U11);
+wire [7:0] prb_beat_bytes = prb_dat_tail ? prb_dat_rem[7:0] : BEAT_BYTES_U8;
+assign prb_dat_be_w = ({BEAT_BYTES{1'b1}}) >> (BEAT_BYTES_U8 - prb_beat_bytes);
+assign prb_dat_last_w = prb_dat_tail;
+assign prb_dat_data_w = {(BEAT_BYTES/4){prb_dat_done, prb_dat_rem[10:0], 5'h15}};
+wire prb_dat_fire = prb_dat_vld && wr_dat_rdy;
+
+assign prb_rsp_rdy = (prb_state == PR_RUN);
+wire prb_rsp_fire = prb_rsp_rdy && wr_rsp_vld;
+
+assign wr_prb_cpl_vld = (prb_state == PR_CPL);
+assign wr_prb_cpl_data = {prb_cookie,
+                          1'b0, prb_err, 11'd0, prb_cause, 2'b00,
+                          14'd0,
+                          prb_bytes, prb_cycles};
+
+wire [7:0]  prb_lg2_raw  = wr_prb_data[111:104];
+wire [7:0]  prb_dep_raw  = wr_prb_data[119:112];
+wire [13:0] prb_size_raw = wr_prb_data[77:64];
+
+always @(posedge clk) begin
+    if (rst) begin
+        prb_cycle_cnt <= 32'd0;
+        prb_state <= PR_IDLE;
+        prb_addr <= 64'd0;
+        prb_size <= 11'd0;
+        prb_count <= 16'd0;
+        prb_issued <= 16'd0;
+        prb_dat_done <= 16'd0;
+        prb_closed <= 16'd0;
+        prb_depth <= 6'd0;
+        prb_fixed <= 1'b0;
+        prb_relax_r <= 1'b0;
+        prb_cookie <= 32'd0;
+        prb_bytes <= 32'd0;
+        prb_t0 <= 32'd0;
+        prb_cycles <= 32'd0;
+        prb_dat_rem <= 11'd0;
+        prb_started <= 1'b0;
+        prb_err <= 1'b0;
+        prb_cause <= 3'd0;
+    end else begin
+        prb_cycle_cnt <= prb_cycle_cnt + 32'd1;
+        case (prb_state)
+        PR_IDLE: if (prb_fire) begin
+            prb_addr <= wr_prb_data[63:0];
+            prb_size <= (prb_size_raw > 14'd1024) ? 11'd1024 :
+                        (prb_size_raw < 14'd16)   ? 11'd16 :
+                                                    prb_size_raw[10:0];
+            prb_dat_rem <= (prb_size_raw > 14'd1024) ? 11'd1024 :
+                           (prb_size_raw < 14'd16)   ? 11'd16 :
+                                                       prb_size_raw[10:0];
+            prb_count <= 16'd1 << ((prb_lg2_raw > 8'd14) ? 4'd14
+                                                         : prb_lg2_raw[3:0]);
+            prb_depth <= (prb_dep_raw == 8'd0) ? 6'd1 :
+                         (prb_dep_raw > 8'd32) ? 6'd32 :
+                                                 prb_dep_raw[5:0];
+            prb_fixed <= wr_prb_data[120];
+            prb_relax_r <= wr_prb_data[121];
+            prb_cookie <= wr_prb_data[127:96];
+            prb_issued <= 16'd0;
+            prb_dat_done <= 16'd0;
+            prb_closed <= 16'd0;
+            prb_started <= 1'b0;
+            prb_err <= 1'b0;
+            prb_cause <= 3'd0;
+            prb_state <= PR_RUN;
+        end
+        PR_RUN: begin
+            if (prb_req_fire) begin
+                if (!prb_fixed)
+                    prb_addr <= prb_addr + {53'd0, prb_stride};
+                prb_issued <= prb_issued + 16'd1;
+                if (!prb_started) begin
+                    prb_t0 <= prb_cycle_cnt;
+                    prb_started <= 1'b1;
+                end
+            end
+            if (prb_dat_fire) begin
+                if (prb_dat_tail) begin
+                    prb_dat_done <= prb_dat_done + 16'd1;
+                    prb_dat_rem <= prb_size;
+                end else begin
+                    prb_dat_rem <= prb_dat_rem - BEAT_BYTES_U11;
+                end
+            end
+            if (prb_rsp_fire) begin
+                prb_closed <= prb_closed + 16'd1;
+                if (wr_rsp_err_i && !prb_err) begin
+                    prb_err <= 1'b1;
+                    prb_cause <= wr_rsp_cause_i;
+                end
+                if (prb_closed + 16'd1 == prb_count) begin
+                    prb_cycles <= prb_cycle_cnt - prb_t0;
+                    prb_bytes <= {16'd0, prb_count} * {21'd0, prb_size};
+                    prb_state <= PR_CPL;
+                end
+            end
+        end
+        PR_CPL: if (wr_prb_cpl_rdy)
+            prb_state <= PR_IDLE;
+        default: prb_state <= PR_IDLE;
+        endcase
+    end
+end
+
 // core_rec_ready is the core asking for a free buffer (FSM_BUF): a frame has
 // started and cannot finish without one, so the host must not begin sinking
 // or flushing records while it is high.
 assign busy = frm_active | gath_active | req_valid | core_rec_ready |
-              (pend_occ != 5'd0) | (rsp_occ != 6'd0);
+              (pend_occ != 5'd0) | (rsp_occ != 6'd0) | probe_active;
 
 assign idle = !busy && (req_occ == 4'd0) && (cmd_occ == 4'd0) && !cpl_q_vld &&
               (qf_out_vld == {NQ{1'b0}});

@@ -2578,10 +2578,12 @@ static void nkl_get_ringparam(struct net_device *ndev,
 /* ---- ethtool stats: PL-side drop/overflow visibility ---- */
 
 static const char nkl_test_names[][ETH_GSTRING_LEN] = {
-    "probe_read_latency",
-    "probe_bw_depth1",
-    "probe_bw_depth8",
-    "probe_bw_depth32",
+    "probe_rd_latency",
+    "probe_wr_latency",
+    "probe_rd_bw_sweep",
+    "probe_wr_bw_sweep",
+    "probe_depth_sweep",
+    "probe_fixed_addr",
 };
 #define NKL_NTESTS  ARRAY_SIZE(nkl_test_names)
 
@@ -2801,30 +2803,41 @@ static void nkl_get_regs(struct net_device *ndev,
     buf[n++] = nkl_rd(priv, MACPHY + MAC_RX_ERR_F);
 }
 
-/* ---- AXI probe + ethtool self-test ----
- * A probe is a cookie[31]=1 TX descriptor: the PL issues <2^lg2> reads
- * of <size> bytes at <depth> outstanding and completes with
- * {bytes, cycles} (100 MHz cycles). self-test runs a latency suite
- * (log2 histogram -> dmesg) and bandwidth points; run on an idle link.
+/* ---- AXI probe + ethtool self-test (pcie-bench style) ----
+ * A probe is a cookie[31]=1 TXQ0 descriptor using the unified RD/WR ABI:
+ *   cookie[26]    is_write (0 = TX read port, 1 = forwarded to RX write port)
+ *   cookie[25]    relax    (AXI DMA ordering hint)
+ *   cookie[24]    fixed    (1 = hold address fixed, 0 = stride by size)
+ *   cookie[23:16] depth    (1..32 outstanding ops)
+ *   cookie[15:8]  lg2      (count = 1 << min(lg2, 14))
+ *   len[13:0]     size     (clamped to 16..1024 B)
+ * Completion returns {bytes[63:32], cycles[31:0]} (100 MHz, 10 ns/cyc).
  * Queue 0 is quiesced (subqueue stopped, IRQ+NAPI disabled) so the
- * test exclusively consumes its completions. */
-static int nkl_probe_once(struct nkl_nic *priv, u32 size, u32 lg2,
-                          u32 depth, u32 *cycles, u32 *bytes)
+ * test exclusively consumes its completions; RX rings stay untouched. */
+#define NKL_PROBE_ORDER 8                   /* 1 MiB scratch buffer */
+#define NKL_PROBE_SZ    (PAGE_SIZE << NKL_PROBE_ORDER)
+#define NKL_PROBE_FIXED BIT(24)
+#define NKL_PROBE_RELAX BIT(25)
+#define NKL_PROBE_WRITE BIT(26)
+
+static int nkl_probe_once(struct nkl_nic *priv, dma_addr_t buf_dma,
+                          u32 size, u32 lg2, u32 depth, u32 flags,
+                          u32 *cycles, u32 *bytes)
 {
     struct nkl_txq *txq = &priv->txq[0];
-    u32 cookie = BIT(31) | ((depth & 0xff) << 16) |
+    u32 cookie = BIT(31) | flags | ((depth & 0xff) << 16) |
                  ((lg2 & 0xff) << 8) | 0xA5;
     int i;
 
     priv->probe_done = false;
-    nkl_tx_desc(txq, txq->sq_tail, txq->bufs[0].dma, size, cookie,
+    nkl_tx_desc(txq, txq->sq_tail, buf_dma, size, cookie,
                 false, NULL, false);
     txq->sq_tail++;
     wmb();
     nkl_wr(priv, TXW + Q_SQ_TAIL, txq->sq_tail);
     txq->sq_tail_hw = txq->sq_tail;
 
-    for (i = 0; i < 200000; i++) {
+    for (i = 0; i < 500000; i++) {
         if (READ_ONCE(priv->probe_done))
             break;
         nkl_tx_complete(txq, 0);   /* NAPI is disabled: we own the CQ */
@@ -2839,17 +2852,85 @@ static int nkl_probe_once(struct nkl_nic *priv, u32 size, u32 lg2,
     return 0;
 }
 
+static void nkl_probe_sort_u32(u32 *arr, int n)
+{
+    int i, j;
+
+    for (i = 1; i < n; i++) {
+        u32 key = arr[i];
+
+        for (j = i - 1; j >= 0 && arr[j] > key; j--)
+            arr[j + 1] = arr[j];
+        arr[j + 1] = key;
+    }
+}
+
+static int nkl_probe_lat_dir(struct nkl_nic *priv, dma_addr_t buf_dma,
+                             bool is_write, u32 size, int n)
+{
+    struct net_device *ndev = priv->ndev;
+    u32 samples[64];
+    u32 hist[32];
+    u32 flags = is_write ? (NKL_PROBE_WRITE | NKL_PROBE_RELAX) : 0;
+    const char *dir = is_write ? "wr" : "rd";
+    u64 sum = 0;
+    u32 cyc, byt;
+    char hbuf[192];
+    int i, pos = 0, ret;
+
+    if (n > ARRAY_SIZE(samples))
+        n = ARRAY_SIZE(samples);
+    memset(hist, 0, sizeof(hist));
+    for (i = 0; i < n; i++) {
+        ret = nkl_probe_once(priv, buf_dma, size, 0, 1, flags, &cyc, &byt);
+        if (ret) {
+            netdev_info(ndev, "probe %s lat %uB: FAILED (%d)\n",
+                        dir, size, ret);
+            return ret;
+        }
+        samples[i] = cyc;
+        sum += cyc;
+        hist[min_t(int, fls(cyc), 31)]++;
+    }
+    nkl_probe_sort_u32(samples, n);
+    hbuf[0] = '\0';
+    for (i = 0; i < 32 && pos < (int)sizeof(hbuf) - 16; i++) {
+        if (hist[i])
+            pos += scnprintf(hbuf + pos, sizeof(hbuf) - pos,
+                             " [%u..%u]=%u",
+                             i ? (1U << (i - 1)) * 10 : 0,
+                             ((1U << i) - 1) * 10, hist[i]);
+    }
+    netdev_info(ndev,
+                "probe %s lat %uB n=%d: min=%u p50=%u p99=%u max=%u avg=%u ns | hist(ns):%s\n",
+                dir, size, n,
+                samples[0] * 10,
+                samples[n / 2] * 10,
+                samples[(n * 99) / 100] * 10,
+                samples[n - 1] * 10,
+                (u32)div64_u64(sum * 10, n),
+                hbuf);
+    return 0;
+}
+
 static void nkl_self_test(struct net_device *ndev,
                           struct ethtool_test *etest, u64 *data)
 {
     struct nkl_nic *priv = netdev_priv(ndev);
     struct nkl_txq *txq = &priv->txq[0];
-    u32 cyc, byt, mn, mx, sum;
-    u32 hist[32];
+    struct page *pg;
+    dma_addr_t buf_dma;
+    bool owned_buf = false;
+    u32 cyc, byt;
     int i, ret;
-    static const struct { u32 lg2, depth; } bw[] = {
-        { 10, 1 }, { 10, 8 }, { 10, 32 },
+
+    static const u32 lat_sizes[] = { 16, 64, 128, 256, 512, 1024 };
+    static const struct { u32 size, lg2; } bw_sizes[] = {
+        {   16, 10 }, {   64, 10 }, {   65, 10 },
+        {  128, 10 }, {  129, 10 }, {  255, 10 },
+        {  256, 10 }, {  512,  9 }, { 1024,  8 },
     };
+    static const u32 depths[] = { 1, 2, 4, 8, 16, 32 };
 
     if (!netif_running(ndev)) {
         netdev_info(ndev, "self-test: interface must be up\n");
@@ -2859,59 +2940,155 @@ static void nkl_self_test(struct net_device *ndev,
         return;
     }
 
+    /* Allocate a 1 MiB cacheable scratch buffer so 1024 x 1024B /
+     * 256 x 1024B sweeps stay strictly within one contiguous mapping. */
+    pg = alloc_pages(GFP_KERNEL | __GFP_COMP, NKL_PROBE_ORDER);
+    if (pg) {
+        buf_dma = dma_map_single(priv->dev, page_address(pg),
+                                 NKL_PROBE_SZ, DMA_BIDIRECTIONAL);
+        if (dma_mapping_error(priv->dev, buf_dma)) {
+            __free_pages(pg, NKL_PROBE_ORDER);
+            pg = NULL;
+        } else {
+            dma_sync_single_for_device(priv->dev, buf_dma,
+                                       NKL_PROBE_SZ, DMA_BIDIRECTIONAL);
+            owned_buf = true;
+        }
+    }
+    if (!owned_buf) {
+        buf_dma = txq->bufs[0].dma;
+        netdev_warn(ndev, "self-test: 1 MiB alloc failed, falling back to 16 KiB slot\n");
+    }
+
+    for (i = 0; i < NKL_NTESTS; i++)
+        data[i] = 0;
+
     netif_stop_subqueue(ndev, 0);
     disable_irq(txq->irq);
     napi_disable(&txq->napi);
 
-    /* latency: 64 single-read samples, 128B */
-    mn = ~0u; mx = 0; sum = 0;
-    memset(hist, 0, sizeof(hist));
-    ret = 0;
-    for (i = 0; i < 64; i++) {
-        ret = nkl_probe_once(priv, 128, 0, 1, &cyc, &byt);
-        if (ret)
+    /* [0] Read latency histogram + size sweep */
+    ret = nkl_probe_lat_dir(priv, buf_dma, false, 128, 64);
+    for (i = 0; !ret && i < ARRAY_SIZE(lat_sizes); i++) {
+        if (!owned_buf && lat_sizes[i] > 128)
             break;
-        mn = min(mn, cyc);
-        mx = max(mx, cyc);
-        sum += cyc;
-        hist[fls(cyc)]++;
+        ret = nkl_probe_lat_dir(priv, buf_dma, false, lat_sizes[i], 32);
     }
     if (ret) {
         data[0] = 1;
         etest->flags |= ETH_TEST_FL_FAILED;
-        netdev_info(ndev, "probe latency: FAILED (%d)\n", ret);
-    } else {
-        data[0] = 0;
-        netdev_info(ndev, "probe read latency 128B n=64: min=%u avg=%u max=%u (10ns units)\n",
-                    mn, sum / 64, mx);
-        netdev_info(ndev, "probe latency log2-histogram:");
-        for (i = 0; i < 32; i++)
-            if (hist[i])
-                pr_cont(" [%d]=%u", i, hist[i]);
-        pr_cont("\n");
     }
 
-    /* bandwidth: 1024 x 128B at depths 1/8/32 */
-    for (i = 0; i < 3; i++) {
-        ret = nkl_probe_once(priv, 128, bw[i].lg2, bw[i].depth,
+    /* [1] Write latency histogram + size sweep */
+    ret = nkl_probe_lat_dir(priv, buf_dma, true, 128, 64);
+    for (i = 0; !ret && i < ARRAY_SIZE(lat_sizes); i++) {
+        if (!owned_buf && lat_sizes[i] > 128)
+            break;
+        ret = nkl_probe_lat_dir(priv, buf_dma, true, lat_sizes[i], 32);
+    }
+    if (ret) {
+        data[1] = 1;
+        etest->flags |= ETH_TEST_FL_FAILED;
+    }
+
+    /* [2] Read bandwidth saw-tooth sweep (depth=16) */
+    for (i = 0; i < ARRAY_SIZE(bw_sizes); i++) {
+        u32 lg2 = owned_buf ? bw_sizes[i].lg2 : min_t(u32, bw_sizes[i].lg2, 6);
+
+        if (!owned_buf && (bw_sizes[i].size << lg2) > NKL_BUF_SZ)
+            continue;
+        ret = nkl_probe_once(priv, buf_dma, bw_sizes[i].size, lg2, 16, 0,
                              &cyc, &byt);
         if (ret || !cyc) {
-            data[i + 1] = 1;
+            data[2] = 1;
             etest->flags |= ETH_TEST_FL_FAILED;
-            netdev_info(ndev, "probe bw depth%d: FAILED (%d)\n",
-                        bw[i].depth, ret);
+            netdev_info(ndev, "probe rd bw %uB: FAILED (%d)\n",
+                        bw_sizes[i].size, ret);
+            break;
+        }
+        netdev_info(ndev,
+                    "probe rd bw size=%4uB cnt=%4u dep=16: %6u cyc = %4u MB/s\n",
+                    bw_sizes[i].size, 1U << lg2, cyc,
+                    (u32)div64_u64((u64)byt * 100, cyc));
+    }
+
+    /* [3] Write bandwidth saw-tooth sweep (depth=16, relax=1) */
+    for (i = 0; i < ARRAY_SIZE(bw_sizes); i++) {
+        u32 lg2 = owned_buf ? bw_sizes[i].lg2 : min_t(u32, bw_sizes[i].lg2, 6);
+
+        if (!owned_buf && (bw_sizes[i].size << lg2) > NKL_BUF_SZ)
+            continue;
+        ret = nkl_probe_once(priv, buf_dma, bw_sizes[i].size, lg2, 16,
+                             NKL_PROBE_WRITE | NKL_PROBE_RELAX, &cyc, &byt);
+        if (ret || !cyc) {
+            data[3] = 1;
+            etest->flags |= ETH_TEST_FL_FAILED;
+            netdev_info(ndev, "probe wr bw %uB: FAILED (%d)\n",
+                        bw_sizes[i].size, ret);
+            break;
+        }
+        netdev_info(ndev,
+                    "probe wr bw size=%4uB cnt=%4u dep=16: %6u cyc = %4u MB/s\n",
+                    bw_sizes[i].size, 1U << lg2, cyc,
+                    (u32)div64_u64((u64)byt * 100, cyc));
+    }
+
+    /* [4] Concurrency depth sweep (128B, Little's Law, RD + WR) */
+    for (i = 0; i < ARRAY_SIZE(depths); i++) {
+        u32 lg2 = owned_buf ? 10 : 6;
+        u32 r_cyc, r_byt, w_cyc, w_byt;
+
+        ret = nkl_probe_once(priv, buf_dma, 128, lg2, depths[i], 0,
+                             &r_cyc, &r_byt);
+        if (!ret && r_cyc)
+            ret = nkl_probe_once(priv, buf_dma, 128, lg2, depths[i],
+                                 NKL_PROBE_WRITE | NKL_PROBE_RELAX,
+                                 &w_cyc, &w_byt);
+        if (ret || !r_cyc || !w_cyc) {
+            data[4] = 1;
+            etest->flags |= ETH_TEST_FL_FAILED;
+            netdev_info(ndev, "probe depth=%u: FAILED (%d)\n", depths[i], ret);
+            break;
+        }
+        netdev_info(ndev,
+                    "probe dep=%2u 128B x%u: rd=%4u MB/s (%u cyc) wr=%4u MB/s (%u cyc)\n",
+                    depths[i], 1U << lg2,
+                    (u32)div64_u64((u64)r_byt * 100, r_cyc), r_cyc,
+                    (u32)div64_u64((u64)w_byt * 100, w_cyc), w_cyc);
+    }
+
+    /* [5] Fixed-address vs sequential streaming (128B, depth=16) */
+    {
+        u32 lg2 = owned_buf ? 10 : 6;
+        u32 rf_cyc, rf_byt, wf_cyc, wf_byt;
+
+        ret = nkl_probe_once(priv, buf_dma, 128, lg2, 16, NKL_PROBE_FIXED,
+                             &rf_cyc, &rf_byt);
+        if (!ret && rf_cyc)
+            ret = nkl_probe_once(priv, buf_dma, 128, lg2, 16,
+                                 NKL_PROBE_WRITE | NKL_PROBE_RELAX |
+                                 NKL_PROBE_FIXED, &wf_cyc, &wf_byt);
+        if (ret || !rf_cyc || !wf_cyc) {
+            data[5] = 1;
+            etest->flags |= ETH_TEST_FL_FAILED;
+            netdev_info(ndev, "probe fixed-addr: FAILED (%d)\n", ret);
         } else {
-            data[i + 1] = 0;
             netdev_info(ndev,
-                        "probe bw depth%d: %u x 128B in %u cyc = %u MB/s\n",
-                        bw[i].depth, 1 << bw[i].lg2, cyc,
-                        (u32)((u64)byt * 100 / cyc));
+                        "probe fixed 128B x%u dep=16: rd=%4u MB/s (%u cyc) wr=%4u MB/s (%u cyc)\n",
+                        1U << lg2,
+                        (u32)div64_u64((u64)rf_byt * 100, rf_cyc), rf_cyc,
+                        (u32)div64_u64((u64)wf_byt * 100, wf_cyc), wf_cyc);
         }
     }
 
     napi_enable(&txq->napi);
     enable_irq(txq->irq);
     netif_wake_subqueue(ndev, 0);
+
+    if (owned_buf) {
+        dma_unmap_single(priv->dev, buf_dma, NKL_PROBE_SZ, DMA_BIDIRECTIONAL);
+        __free_pages(pg, NKL_PROBE_ORDER);
+    }
 }
 
 static const struct ethtool_ops nkl_ethtool_ops = {

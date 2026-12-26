@@ -408,13 +408,19 @@ module simple_nic_top #
     // the same window-beat contract but with its own widths — 64b
     // addresses, 8b lengths (128B blocks), 16b response tags.
     wire [63:0] txm_rd_req_addr64;
-    wire [7:0]  txm_rd_req_len8;
+    wire [10:0] txm_rd_req_len11;
     wire [15:0] txm_rd_req_ctag16;
     wire [47:0] dma_rd_rsp_rtag;   // N_RD=3 x RTAG_W=16
     wire [15:0] txm_rd_rsp_ctag16 = dma_rd_rsp_rtag[16*1 +: 16];
     wire [7:0]  txm_rd_rsp_off8 = ex_rd_rsp_off[7:0];
     assign ex_rd_req_addr = txm_rd_req_addr64[39:0];
-    assign ex_rd_req_len  = {3'b000, txm_rd_req_len8};
+    assign ex_rd_req_len  = txm_rd_req_len11;
+
+    // Unified AXI probe forwarding (TX mover -> RX mover write port 4)
+    wire         wr_prb_vld, wr_prb_rdy;
+    wire [127:0] wr_prb_data;
+    wire         wr_prb_cpl_vld, wr_prb_cpl_rdy;
+    wire [127:0] wr_prb_cpl_data;
 
     // RX NIC mover client wiring (engine write port 4)
     wire [63:0] rxm_wr_req_addr64;
@@ -586,7 +592,7 @@ module simple_nic_top #
         .rec_data(txm_rec_data),
         .rec_qid(txm_rec_qid),
         .rd_req_addr_o(txm_rd_req_addr64),
-        .rd_req_len_o(txm_rd_req_len8),
+        .rd_req_len_o(txm_rd_req_len11),
         .rd_req_ctag_o(txm_rd_req_ctag16),
         .rd_req_relax_o(),
         .rd_req_vld(ex_rd_req_vld),
@@ -620,6 +626,12 @@ module simple_nic_top #
         .cpl_rdy(txm_cpl_rdy),
         .cpl_data(txm_cpl_data),
         .cpl_qid(txm_cpl_qid),
+        .wr_prb_vld(wr_prb_vld),
+        .wr_prb_rdy(wr_prb_rdy),
+        .wr_prb_data(wr_prb_data),
+        .wr_prb_cpl_vld(wr_prb_cpl_vld),
+        .wr_prb_cpl_rdy(wr_prb_cpl_rdy),
+        .wr_prb_cpl_data(wr_prb_cpl_data),
         .busy(txm_busy), .idle(txm_idle)
     );
 
@@ -782,6 +794,12 @@ module simple_nic_top #
         .misalign(rxm_misalign),
         .rss_fallback_cnt(rxm_rss_fallback_cnt),
         .busy(rxm_busy), .idle(rxm_idle),
+        .wr_prb_vld(wr_prb_vld),
+        .wr_prb_rdy(wr_prb_rdy),
+        .wr_prb_data(wr_prb_data),
+        .wr_prb_cpl_vld(wr_prb_cpl_vld),
+        .wr_prb_cpl_rdy(wr_prb_cpl_rdy),
+        .wr_prb_cpl_data(wr_prb_cpl_data),
         .flush(pause_rx_sink), .flush_cnt(rxm_flush_cnt)
     );
 

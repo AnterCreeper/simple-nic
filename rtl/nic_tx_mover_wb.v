@@ -54,7 +54,7 @@ module nic_tx_mover_wb #
 
     // dma-engine read port (window beats)
     output wire [63:0]  rd_req_addr_o,
-    output wire [7:0]   rd_req_len_o,
+    output wire [10:0]  rd_req_len_o,
     output wire [15:0]  rd_req_ctag_o,
     output wire         rd_req_relax_o,
     output wire         rd_req_vld,
@@ -99,6 +99,14 @@ module nic_tx_mover_wb #
     // the SQ record stream or reset anything until this drops, or ebuf is
     // left holding an unsealed frame whose blocks never return
     output wire         busy,
+
+    // write-probe forwarding to nic_rx_mover_wb (cookie[31]=1, cookie[26]=1)
+    output wire         wr_prb_vld,
+    input  wire         wr_prb_rdy,
+    output wire [127:0] wr_prb_data,
+    input  wire         wr_prb_cpl_vld,
+    output wire         wr_prb_cpl_rdy,
+    input  wire [127:0] wr_prb_cpl_data,
 
     // nothing in flight: no stream, no outstanding read op, no staged word,
     // no command or phv waiting. Same purpose as the RX side's idle.
@@ -232,12 +240,11 @@ nic_tx_mover_core core (
     ._cpl_s_ready(core_cpl_ready)
 );
 
-// ---- request skid: 8-deep FWFT FIFO of {addr, len}; pop is gated on a
-// free engine tag (the engine forbids ctag reuse while a response is
-// outstanding). req_ok is margin-accounted: the core may have up to 4
-// sends in the pipeline feedback window, so advertise room only when 4
-// free slots AND 4 free tags remain.
-reg [71:0] req_q [0:7];
+// ---- request skid: 8-deep FWFT FIFO of {len[10:0], addr[63:0]}; pop is
+// gated on a free engine tag (the engine forbids ctag reuse while a
+// response is outstanding). Normal TX core requests stay <=255B (high 3
+// bits 0); AXI read probes may use up to 1024B.
+reg [74:0] req_q [0:7];
 reg [3:0]  req_wp, req_rp;      // MSB is the wrap phase
 wire [3:0] req_occ = req_wp - req_rp;
 // margin accounting: advertise room only with 4 free skid slots AND
@@ -245,18 +252,19 @@ wire [3:0] req_occ = req_wp - req_rp;
 wire       req_skid_ok = (req_occ <= 4'd4) && (ops_out <= OPTAGS-1-4);
 wire [5:0] ops_out;             // outstanding ops (declared below)
 wire        probe_push;
-wire [71:0] probe_req;
+wire [74:0] probe_req;
+wire        prb_relax;
 wire       req_push = (core_req_valid && req_skid_ok) || probe_push;
 wire       tag_free = (ops_out < OPTAGS-1);
 wire       req_pop = req_q_vld && rd_req_rdy && tag_free;
 wire       req_q_vld = (req_occ != 4'd0);
-wire [71:0] req_head = req_q[req_rp[2:0]];
+wire [74:0] req_head = req_q[req_rp[2:0]];
 assign rd_req_addr_o  = req_head[63:0];
-assign rd_req_len_o   = req_head[71:64];
+assign rd_req_len_o   = req_head[74:64];
 assign rd_req_vld     = req_q_vld && tag_free;
 reg [4:0]  tag_ctr;
 assign rd_req_ctag_o  = {11'h0, tag_ctr};
-assign rd_req_relax_o = 1'b0;
+assign rd_req_relax_o = probe_active ? prb_relax : 1'b0;
 always @(posedge clk) begin
     if (rst) begin
         req_wp <= 4'd0;
@@ -264,7 +272,8 @@ always @(posedge clk) begin
         tag_ctr <= 5'd0;
     end else begin
         if (req_push) begin
-            req_q[req_wp[2:0]] <= probe_push ? probe_req : core_req_data;
+            req_q[req_wp[2:0]] <= probe_push ? probe_req :
+                                               {3'b000, core_req_data};
             req_wp <= req_wp + 4'd1;
         end
         if (req_pop) begin
@@ -713,19 +722,27 @@ end
 assign qid_pop = cpl_load;
 
 // ---- AXI probe (cookie[31]=1 descriptors) ----
-// A probe issues <count> reads of <size> bytes at increasing addresses
-// through the normal req-skid/tag path and completes with
-// {bytes[63:32], cycles[31:0]} in the completion addr field. It runs
-// only on an empty pipeline (ops_out==0 at accept — guaranteed at
-// record accept by the single-frame-in-flight core), so every response
-// while it is active belongs to the probe and the frame-side beat/err/
-// closes machinery is gated off. See README.md (driver self-test).
-localparam PR_IDLE = 2'd0, PR_RUN = 2'd1, PR_CPL = 2'd2;
-reg [1:0]  prb_state;
+// Unified read/write probe ABI:
+//   [63:0]    starting DMA address
+//   [77:64]   size in bytes (clamped to 16..1024)
+//   [103:96]  user tag
+//   [111:104] lg2 count (count = 1 << min(lg2, 14))
+//   [119:112] depth (clamped to 1..OPTAGS)
+//   [120]     fixed_addr (1 = hold address fixed, 0 = stride by size)
+//   [121]     relax (AXI DMA ordering hint)
+//   [122]     is_write (0 = read via TX port, 1 = forward to RX write port)
+//   [127]     probe = 1
+// Completion record: addr = {bytes[63:32], cycles[31:0]}, len=0, cause/err
+// from the first errored op. Runs only on an empty pipeline (ops_out==0).
+localparam PR_IDLE = 3'd0, PR_RUN = 3'd1, PR_CPL = 3'd2,
+           PR_WR_FWD = 3'd3, PR_WR_WAIT = 3'd4;
+reg [2:0]  prb_state;
 reg [63:0] prb_addr;
-reg [7:0]  prb_size;
+reg [10:0] prb_size;
 reg [15:0] prb_count, prb_issued, prb_closed;
 reg [5:0]  prb_depth;
+reg        prb_fixed;
+reg        prb_relax_r;
 reg [31:0] prb_cookie;
 reg [31:0] prb_bytes;
 reg [31:0] prb_t0, prb_cycles;
@@ -733,10 +750,16 @@ reg        prb_started;
 reg        prb_err;
 reg [2:0]  prb_cause;
 reg [31:0] cycle_cnt;
+reg [127:0] prb_wr_data;
 
+assign prb_relax = prb_relax_r;
 wire probe_active = (prb_state != PR_IDLE);
 assign probe_rdy = (prb_state == PR_IDLE) && (ops_out == 6'd0);
 wire probe_fire = rec_vld && probe_rec && probe_rdy;
+
+assign wr_prb_vld     = (prb_state == PR_WR_FWD);
+assign wr_prb_data    = prb_wr_data;
+assign wr_prb_cpl_rdy = (prb_state == PR_WR_WAIT) && !cpl_q_vld;
 
 // issue into the shared req skid: room check + depth window
 assign probe_push = (prb_state == PR_RUN) &&
@@ -747,26 +770,30 @@ assign probe_req = {prb_size, prb_addr};
 
 // completion record: addr = {bytes, cycles}, len=0, cause/err from the
 // first errored read (synthetic err beats still close their op)
-assign probe_cpl_vld = (prb_state == PR_CPL);
-assign probe_cpl_data = {prb_cookie,
+assign probe_cpl_vld = (prb_state == PR_CPL) ||
+                       ((prb_state == PR_WR_WAIT) && wr_prb_cpl_vld);
+assign probe_cpl_data = (prb_state == PR_WR_WAIT) ? wr_prb_cpl_data :
+                        {prb_cookie,
                          1'b0, prb_err, 11'd0, prb_cause, 2'b00,
                          14'd0,
                          prb_bytes, prb_cycles};
 
-wire [7:0] prb_lg2_raw = rec_data[111:104];   // cookie[15:8]
-wire [7:0] prb_dep_raw = rec_data[119:112];   // cookie[23:16]
-wire [7:0] prb_size_raw = rec_data[71:64];    // len low 8 (>=256 clamps)
+wire [7:0]  prb_lg2_raw  = rec_data[111:104];   // cookie[15:8]
+wire [7:0]  prb_dep_raw  = rec_data[119:112];   // cookie[23:16]
+wire [13:0] prb_size_raw = rec_data[77:64];     // len[13:0] (16..1024)
 
 always @(posedge clk) begin
     if (rst) begin
         cycle_cnt <= 32'd0;
         prb_state <= PR_IDLE;
         prb_addr <= 64'd0;
-        prb_size <= 8'd0;
+        prb_size <= 11'd0;
         prb_count <= 16'd0;
         prb_issued <= 16'd0;
         prb_closed <= 16'd0;
         prb_depth <= 6'd0;
+        prb_fixed <= 1'b0;
+        prb_relax_r <= 1'b0;
         prb_cookie <= 32'd0;
         prb_bytes <= 32'd0;
         prb_t0 <= 32'd0;
@@ -774,30 +801,39 @@ always @(posedge clk) begin
         prb_started <= 1'b0;
         prb_err <= 1'b0;
         prb_cause <= 3'd0;
+        prb_wr_data <= 128'd0;
     end else begin
         cycle_cnt <= cycle_cnt + 32'd1;
         case (prb_state)
         PR_IDLE: if (probe_fire) begin
-            prb_addr <= rec_data[63:0];
-            prb_size <= (|rec_data[77:72]) ? 8'd255 :
-                        (rec_data[71:64] < 8'd16) ? 8'd16
-                                                  : rec_data[71:64];
-            prb_count <= 16'd1 << ((prb_lg2_raw > 8'd14) ? 4'd14
-                                                         : prb_lg2_raw[3:0]);
-            prb_depth <= (prb_dep_raw == 8'd0) ? 6'd1 :
-                         (prb_dep_raw > OPTAGS) ? OPTAGS
-                                                : prb_dep_raw[5:0];
-            prb_cookie <= rec_data[127:96];
-            prb_issued <= 16'd0;
-            prb_closed <= 16'd0;
-            prb_started <= 1'b0;
-            prb_err <= 1'b0;
-            prb_cause <= 3'd0;
-            prb_state <= PR_RUN;
+            if (rec_data[122]) begin
+                prb_wr_data <= rec_data;
+                prb_state <= PR_WR_FWD;
+            end else begin
+                prb_addr <= rec_data[63:0];
+                prb_size <= (prb_size_raw > 14'd1024) ? 11'd1024 :
+                            (prb_size_raw < 14'd16)   ? 11'd16 :
+                                                        prb_size_raw[10:0];
+                prb_count <= 16'd1 << ((prb_lg2_raw > 8'd14) ? 4'd14
+                                                             : prb_lg2_raw[3:0]);
+                prb_depth <= (prb_dep_raw == 8'd0) ? 6'd1 :
+                             (prb_dep_raw > OPTAGS) ? OPTAGS
+                                                    : prb_dep_raw[5:0];
+                prb_fixed <= rec_data[120];
+                prb_relax_r <= rec_data[121];
+                prb_cookie <= rec_data[127:96];
+                prb_issued <= 16'd0;
+                prb_closed <= 16'd0;
+                prb_started <= 1'b0;
+                prb_err <= 1'b0;
+                prb_cause <= 3'd0;
+                prb_state <= PR_RUN;
+            end
         end
         PR_RUN: begin
             if (probe_push) begin
-                prb_addr <= prb_addr + {56'd0, prb_size};
+                if (!prb_fixed)
+                    prb_addr <= prb_addr + {53'd0, prb_size};
                 prb_issued <= prb_issued + 16'd1;
             end
             if (req_pop && !prb_started) begin
@@ -812,12 +848,16 @@ always @(posedge clk) begin
                 end
                 if (prb_closed + 16'd1 == prb_count) begin
                     prb_cycles <= cycle_cnt - prb_t0;
-                    prb_bytes <= {16'd0, prb_count} * {24'd0, prb_size};
+                    prb_bytes <= {16'd0, prb_count} * {21'd0, prb_size};
                     prb_state <= PR_CPL;
                 end
             end
         end
         PR_CPL: if (cpl_load)               // completion accepted
+            prb_state <= PR_IDLE;
+        PR_WR_FWD: if (wr_prb_rdy)
+            prb_state <= PR_WR_WAIT;
+        PR_WR_WAIT: if (wr_prb_cpl_vld && wr_prb_cpl_rdy)
             prb_state <= PR_IDLE;
         default: prb_state <= PR_IDLE;
         endcase

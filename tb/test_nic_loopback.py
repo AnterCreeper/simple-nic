@@ -711,6 +711,113 @@ async def test_nic_loopback(dut):
 
 
 @cocotb.test()
+async def test_dma_probe_rw_sizes(dut):
+    """Unified TX/RX AXI DMA probe: read and write, 16..1024B including
+    unaligned 129B, fixed-address, and relax modes (fast, no PCS wait)."""
+    from cocotbext.axi import AxiBus, AxiLiteBus, AxiLiteMaster
+
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    cocotb.start_soon(Clock(dut.freerun_clk, 6400, unit="ps").start())
+    axil = AxiLiteMaster(AxiLiteBus.from_prefix(dut, "s_axil"), dut.clk,
+                         dut.rst_n, reset_active_level=False)
+    ram = _make_ram(AxiBus.from_prefix(dut, "m_axi"), dut.clk, dut.rst_n,
+                    size=0x80000)
+    _sanitize_ready(axil)
+    _sanitize_ready(ram)
+
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 20)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 40)
+
+    # Wait for mac_rst_s to release nic_rst_n (so movers exit reset).
+    for _ in range(200):
+        st = await axil_rd(axil, MACPHY + 0x0C)
+        if (st & 0x3) == 0x3:
+            break
+        await ClockCycles(dut.clk, 20)
+    await ClockCycles(dut.clk, 20)
+
+    await axil_wr(axil, Q + SQ_BASE_LO, SQ0_RING)
+    await axil_wr(axil, Q + SQ_BASE_HI, 0)
+    await axil_wr(axil, Q + SQ_TAIL, 0)
+    await axil_wr(axil, Q + CQ_BASE_LO, CQ0_RING)
+    await axil_wr(axil, Q + CQ_BASE_HI, 0)
+    await axil_wr(axil, Q + CQ_HEAD, 0)
+    await axil_wr(axil, Q + CQ_WB_LO, CQ0_SHADOW)
+    await axil_wr(axil, Q + CQ_WB_HI, 0)
+    ram.write(CQ0_SHADOW, (0).to_bytes(4, "little"))
+    await axil_wr(axil, Q + QCTL, 1)
+
+    PRB_BUF = 0x60000
+    cases = [
+        # (is_write, size, lg2, depth, fixed, relax, tag)
+        (0,   16, 2, 4, 0, 0, 0x10),
+        (0,  128, 3, 8, 0, 0, 0x11),
+        (0, 1024, 1, 2, 0, 0, 0x12),
+        (0,  129, 2, 2, 1, 0, 0x13),
+        (0, 2048, 0, 1, 0, 0, 0x14),  # clamps to 1024
+        (1,   16, 2, 4, 0, 1, 0x20),
+        (1,  128, 3, 8, 0, 1, 0x21),
+        (1, 1024, 1, 2, 0, 1, 0x22),
+        (1,  129, 2, 2, 0, 0, 0x23),
+        (1,  255, 2, 4, 0, 1, 0x24),  # unaligned len, addr[3:0] stays 0
+        (1,  255, 1, 2, 1, 1, 0x25),  # fixed-addr write
+    ]
+
+    idx = 0
+    for is_wr, sz, lg2, dep, fixed, relax, tag in cases:
+        eff_sz = min(max(sz, 16), 1024)
+        stride = ((eff_sz + 15) & ~15) if (is_wr and not fixed) else eff_sz
+        cnt = 1 << lg2
+        want_bytes = cnt * eff_sz
+        span = eff_sz if fixed else (cnt * stride)
+        if is_wr:
+            ram.write(PRB_BUF, b"\xEE" * (span + 64))
+        else:
+            ram.write(PRB_BUF, bytes(i & 0xFF for i in range(span + 64)))
+
+        ck = ((1 << 31) | (is_wr << 26) | (relax << 25) | (fixed << 24) |
+              (dep << 16) | (lg2 << 8) | tag)
+        ram.write(SQ0_RING + idx * 16, tx_descr(PRB_BUF, sz, ck))
+        idx += 1
+        await axil_wr(axil, Q + SQ_TAIL, idx)
+        for _ in range(4000):
+            if int.from_bytes(ram.read(CQ0_SHADOW, 4), "little") >= idx:
+                break
+            await ClockCycles(dut.clk, 20)
+        else:
+            raise AssertionError(
+                f"probe case {idx} (wr={is_wr} sz={sz}) timed out")
+        rec = ram.read(CQ0_RING + (idx - 1) * 16, 16)
+        assert not (rec[11] & 0x40), f"probe err: {rec.hex()}"
+        assert int.from_bytes(rec[12:16], "little") == ck
+        pb_bytes = int.from_bytes(rec[4:8], "little")
+        pb_cycles = int.from_bytes(rec[0:4], "little")
+        assert pb_bytes == want_bytes, f"{pb_bytes} != {want_bytes}"
+        assert 0 < pb_cycles < 1000000, f"bad cycles {pb_cycles}"
+        if is_wr and not fixed:
+            got = ram.read(PRB_BUF, span + 16)
+            assert any(b != 0xEE for b in got[:eff_sz]), "write data missing"
+            if stride > eff_sz:
+                assert got[eff_sz:stride] == b"\xEE" * (stride - eff_sz), (
+                    f"write overran past {eff_sz}B: {got[eff_sz:stride].hex()}")
+            assert got[span:span + 16] == b"\xEE" * 16, (
+                f"write overran past {span}B: {got[span:span+16].hex()}")
+        if is_wr and fixed:
+            got = ram.read(PRB_BUF, eff_sz + 16)
+            assert any(b != 0xEE for b in got[:eff_sz]), "fixed write missing"
+            assert got[eff_sz:eff_sz + 16] == b"\xEE" * 16, "fixed write overran"
+        dut._log.info("PROBE %s sz=%d(eff=%d) cnt=%d dep=%d fix=%d relax=%d: %d cyc (%.1f MB/s)",
+                      "WR" if is_wr else "RD", sz, eff_sz, cnt, dep, fixed,
+                      relax, pb_cycles, want_bytes * 100.0 / pb_cycles)
+
+    assert await axil_rd(axil, Q + QERR) == 0, "TX QERR"
+    assert await axil_rd(axil, RQ + QERR) == 0, "RX QERR"
+    dut._log.info("unified RD/WR probe sweep (%d cases) OK", len(cases))
+
+
+@cocotb.test()
 async def test_tx_gather_two_segments(dut):
     """Both segments a multiple of BUF_BYTES: no partial response beat
     falls inside the frame."""
